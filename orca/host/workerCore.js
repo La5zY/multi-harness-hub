@@ -776,14 +776,19 @@ function createOrcaHubController(orca, options = {}) {
 
   // [ZH] 加载跨三家模型与 Git 增强的统一项目快照（带 2.5s 热路径内存复用，变更时由 bumpState 立即失效，杜绝每次点击重复派生 git status）
   // [EN] Build cross-harness + Git-enriched project snapshot with 2.5s hot-path memoization (immediately invalidated on mutation)
-  function buildFullSnapshot({ panes = state.orcaPanes, syncOrcaTopology = false, bypassCache = false } = {}) {
+  function buildFullSnapshot({
+    panes = state.orcaPanes,
+    syncOrcaTopology = false,
+    bypassCache = false,
+    preferStaleCache = false,
+  } = {}) {
     const now = Date.now();
     let hubData = null;
     if (
       !syncOrcaTopology &&
       !bypassCache &&
       cachedHubSnapshot &&
-      now - cachedHubSnapshotAt < SNAPSHOT_CACHE_TTL_MS
+      (preferStaleCache || now - cachedHubSnapshotAt < SNAPSHOT_CACHE_TTL_MS)
     ) {
       hubData = cachedHubSnapshot;
     } else {
@@ -3768,7 +3773,8 @@ function createOrcaHubController(orca, options = {}) {
       case "openSession":
       case "openInTerminal":
       case "newSession": {
-        const isSilentTail = Boolean(msg.silentTail) && msg.type === "openSession";
+        const isPrefetchOnly = Boolean(msg.prefetchOnly) && msg.type === "openSession";
+        const isSilentTail = (Boolean(msg.silentTail) || isPrefetchOnly) && msg.type === "openSession";
         if (!isSilentTail && Number.isFinite(msg.clickSequence)) state.clickSequence = msg.clickSequence;
         const targetHarness = String(msg.harness || state.activeHarness || "antigravity");
         const rawSid = String(msg.sessionId || "");
@@ -3785,7 +3791,14 @@ function createOrcaHubController(orca, options = {}) {
           }
         }
 
-        const { hubData, board: fullBoard } = buildFullSnapshot();
+        const cacheWasStale = Boolean(
+          msg.type === "openSession" &&
+            cachedHubSnapshot &&
+            Date.now() - cachedHubSnapshotAt >= SNAPSHOT_CACHE_TTL_MS
+        );
+        const { hubData, board: fullBoard } = buildFullSnapshot({
+          preferStaleCache: msg.type === "openSession",
+        });
         const found = rawSid
           ? (hubData.sessions || []).find((s) => s.harness === targetHarness && s.id === rawSid)
           : null;
@@ -3903,7 +3916,7 @@ function createOrcaHubController(orca, options = {}) {
           }
         }
 
-        if (msg.silentTail) {
+        if (isSilentTail) {
           return {
             seq: state.seq,
             messages: outgoing,
@@ -3913,8 +3926,20 @@ function createOrcaHubController(orca, options = {}) {
 
         if (domAction) emitBroadcast("orca.domAction", domAction);
 
-        pushSidebarState(false);
-        bumpState({ source: "sidebarOpenSession" });
+        if (cacheWasStale) {
+          // 先在 <2ms 内立即向渲染层返回历史对话内容，再将全盘 git status 快照刷新延后至下一事件循环，彻底消除点选历史会话时的同步主线程阻塞
+          const bgTimer = setTimeout(() => {
+            if (state.disposed) return;
+            try {
+              pushSidebarState(false);
+              bumpState({ source: "sidebarOpenSession" });
+            } catch {}
+          }, 18);
+          if (typeof bgTimer.unref === "function") bgTimer.unref();
+        } else {
+          pushSidebarState(false);
+          bumpState({ source: "sidebarOpenSession" });
+        }
         break;
       }
 
@@ -5916,32 +5941,15 @@ function createOrcaHubController(orca, options = {}) {
       sourceHarness,
       sessionId,
       targetHarness,
-      projectPath = "",
-      modelId = "",
-      thinkingEffort = "",
-      fastMode,
-      permissionMode = "full-access",
     }) {
       if (targetHarness !== sourceHarness || !isSafeSessionId(sessionId) || String(sessionId).startsWith("orca-")) {
         return { ok: false, reason: "cross-vendor-or-invalid-id" };
       }
-      const runtimeState = readRuntimeModelEffortState(baseHome);
-      const spec = resolveVendorRuntimeExecutionSpec({
-        vendor: targetHarness,
-        modelId: modelId || runtimeState.modelByVendor[targetHarness],
-        thinkingEffort: thinkingEffort || runtimeState.effortByVendor[targetHarness],
-        fastMode: typeof fastMode === "boolean" ? fastMode : runtimeState.fastByVendor[targetHarness],
-        baseHome,
-      });
-      const pipe = acquireOrPrewarmStreamPipe({
-        sessionKey: `${sourceHarness}:${sessionId}`,
-        targetHarness,
-        sessionId,
-        spec,
-        projectPath,
-        permissionMode,
-      });
-      return { ok: Boolean(pipe), warmReady: Boolean(pipe?.initReady) };
+      // [ZH] 严禁在仅点击/切换/聚焦会话窗口时后台预启动 500MB+ CLI 语言服务进程与频繁 SIGTERM 回收：
+      //      1) Antigravity Go CLI 单次启动仅需 ~41ms，后台常驻热进程不仅额外占用 500-750MB RSS，还会争抢会话库锁并在切换窗口被 SIGTERM 时误伤活跃会话；
+      //      2) 改为仅在真实发送消息时按会话独立进程池并发执行，任意多窗口切换零干扰、零误停。
+      // [EN] Do not spawn/SIGTERM heavyweight CLI background processes merely on conversation view/focus; execute turns on demand per sessionKey in isolation.
+      return { ok: true, warmReady: false, mode: "isolated-on-demand" };
     }
 
     function countCurrentNativeTurnsForBaseline(harness, sid, projPath) {
@@ -6475,13 +6483,13 @@ function createOrcaHubController(orca, options = {}) {
         }
       };
 
-      // 优先尝试持久预热 stream-json 热通道（~38ms 输入接收延迟，零冷启动、零重复 MCP 握手）
+      // 仅对已在当前会话显式存活的热通道复用（绝不在发送 Antigravity 消息时新建跨窗口单槽驱逐式常驻热通道，确保多会话 100% 独立并发互不抢占）
       const canUseWarmStreamPipe =
         !disableWarmPipe &&
         !omitModelFlag &&
         allowDirectResume &&
         typeof options.spawnInspectorProcess !== "function" &&
-        (targetHarness === "antigravity" || targetHarness === "claude") &&
+        targetHarness === "claude" &&
         attachmentHints.imagePaths.length === 0 &&
         attachmentHints.extraDirs.length === 0;
 

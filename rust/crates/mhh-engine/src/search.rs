@@ -109,6 +109,7 @@ struct ParsedQuery {
     explicit_line: Option<usize>,
     tokens: Vec<String>,
     cjk_grams: Vec<String>,
+    cjk_chars: Vec<char>,
 }
 
 #[derive(Clone)]
@@ -206,7 +207,7 @@ fn parse_omni_query(raw_query: &str, requested_domain: &str) -> ParsedQuery {
         tokens.push(cur);
     }
 
-    // 提取 CJK 双字组与单字，使中文自然语言无需分词词典即可高精度召回
+    // 提取 CJK 双字组与单字序列，同时支持连续词组与跨词非连续中文有序模糊匹配（如「全局高亮」->「全局搜索结果关键词高亮」）
     let cjk_chars: Vec<char> = clean_lower.chars().filter(|c| is_cjk_char(*c)).collect();
     let mut cjk_grams: Vec<String> = Vec::new();
     if cjk_chars.len() == 1 {
@@ -227,7 +228,116 @@ fn parse_omni_query(raw_query: &str, requested_domain: &str) -> ParsedQuery {
         explicit_line,
         tokens,
         cjk_grams,
+        cjk_chars,
     }
+}
+
+/// [ZH] 零堆分配单编辑距离（Damerau-Levenshtein <= 1）ASCII 拼写容错匹配（支持漏字、多字、单字符替换与相邻字母颠倒，如 `omniserch` -> `omnisearch`）
+fn is_one_edit_typo_ascii(needle_lower: &str, word_lower: &str) -> bool {
+    let nb = needle_lower.as_bytes();
+    let wb = word_lower.as_bytes();
+    let n = nb.len();
+    let m = wb.len();
+    if n < 4 || !needle_lower.is_ascii() || !word_lower.is_ascii() {
+        return false;
+    }
+    if n.abs_diff(m) > 1 {
+        return false;
+    }
+    if n == m {
+        let mut diffs = [0usize; 2];
+        let mut dc = 0usize;
+        for i in 0..n {
+            if nb[i] != wb[i] {
+                if dc >= 2 {
+                    return false;
+                }
+                diffs[dc] = i;
+                dc += 1;
+            }
+        }
+        if dc == 1 {
+            return true;
+        }
+        if dc == 2 {
+            let i = diffs[0];
+            let j = diffs[1];
+            return j == i + 1 && nb[i] == wb[j] && nb[j] == wb[i];
+        }
+        return false;
+    }
+    // 长度相差 1：单次线性扫描验证最多跳过较长串中的 1 个字节
+    let (shorter, longer) = if n < m { (nb, wb) } else { (wb, nb) };
+    let mut si = 0usize;
+    let mut li = 0usize;
+    let mut skipped = false;
+    while si < shorter.len() && li < longer.len() {
+        if shorter[si] == longer[li] {
+            si += 1;
+            li += 1;
+        } else if !skipped {
+            skipped = true;
+            li += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn has_one_edit_typo_in_text(tok_lower: &str, hay_lower: &str) -> bool {
+    if tok_lower.len() < 4 || !tok_lower.is_ascii() {
+        return false;
+    }
+    for word in hay_lower.split(|ch: char| !ch.is_ascii_alphanumeric()) {
+        if word.len() < 3 {
+            continue;
+        }
+        if is_one_edit_typo_ascii(tok_lower, word) {
+            return true;
+        }
+        // 前缀拼写容错（如 `omniserch` 命中 `omnisearchpalette`）
+        if word.len() > tok_lower.len() + 1 && word.is_char_boundary(tok_lower.len() + 1) {
+            if is_one_edit_typo_ascii(tok_lower, &word[..tok_lower.len() + 1])
+                || (word.is_char_boundary(tok_lower.len())
+                    && is_one_edit_typo_ascii(tok_lower, &word[..tok_lower.len()]))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// [ZH] 中文有序非连续子序列模糊匹配（如输入「全局高亮」命中「全局智能搜索结果高亮」，按紧凑跨度评分）
+fn score_cjk_ordered_subsequence(cjk_chars: &[char], text: &str) -> f64 {
+    if cjk_chars.len() < 2 || cjk_chars.len() > 16 || text.is_empty() {
+        return 0.0;
+    }
+    let mut qi = 0usize;
+    let mut first_pos = 0usize;
+    let mut last_pos = 0usize;
+    for (ci, ch) in text.chars().enumerate() {
+        if qi < cjk_chars.len() && ch == cjk_chars[qi] {
+            if qi == 0 {
+                first_pos = ci;
+            }
+            last_pos = ci;
+            qi += 1;
+            if qi == cjk_chars.len() {
+                break;
+            }
+        }
+    }
+    if qi == cjk_chars.len() {
+        let span = last_pos.saturating_sub(first_pos) + 1;
+        let extra_gap = span.saturating_sub(cjk_chars.len());
+        if extra_gap <= 36 {
+            let compactness = 1.0 - (extra_gap as f64 / 42.0).min(0.65);
+            return 23.0 * compactness;
+        }
+    }
+    0.0
 }
 
 /// [ZH] 轻量级 Smith-Waterman 边界感知模糊打分（支持驼峰首字母缩写如 `opc` -> `orcaPrismClient.js`、`mhh` -> `multi-harness-hub`）
@@ -296,7 +406,7 @@ fn fuzzy_boundary_score(needle_lower: &str, haystack_orig: &str) -> f64 {
     }
 }
 
-/// [ZH] BM25F 风格多字段相关性打分（结合精确短语、词项覆盖率与 CJK 双字组命中率）
+/// [ZH] BM25F 风格多字段相关性打分（严格保证 Exact > Prefix > Boundary Substring > CamelCase/Acronym Subsequence > CJK Subsequence > 1-Edit Typo 相关性序）
 fn score_text_bm25f(pq: &ParsedQuery, text: &str, field_weight: f64) -> f64 {
     if pq.clean_lower.is_empty() || text.is_empty() {
         return 0.0;
@@ -306,11 +416,11 @@ fn score_text_bm25f(pq: &ParsedQuery, text: &str, field_weight: f64) -> f64 {
 
     if low.contains(&pq.clean_lower) {
         let exact_boost = if low == pq.clean_lower {
-            64.0
+            68.0
         } else if low.starts_with(&pq.clean_lower) {
-            46.0
+            48.0
         } else {
-            32.0
+            34.0
         };
         total += exact_boost;
     }
@@ -320,17 +430,30 @@ fn score_text_bm25f(pq: &ParsedQuery, text: &str, field_weight: f64) -> f64 {
         for tok in &pq.tokens {
             if low.contains(tok.as_str()) {
                 matched_toks += 1;
-                total += 12.0;
+                let word_start_bonus = if low.starts_with(tok.as_str())
+                    || low.contains(&format!("/{}", tok))
+                    || low.contains(&format!("_{}", tok))
+                    || low.contains(&format!("-{}", tok))
+                    || low.contains(&format!(" {}", tok))
+                {
+                    4.5
+                } else {
+                    0.0
+                };
+                total += 16.0 + word_start_bonus;
             } else {
                 let fz = fuzzy_boundary_score(tok, text);
                 if fz > 0.0 {
                     matched_toks += 1;
-                    total += fz * 0.18;
+                    total += fz * 0.48;
+                } else if has_one_edit_typo_in_text(tok, &low) {
+                    matched_toks += 1;
+                    total += 14.8;
                 }
             }
         }
         if matched_toks == pq.tokens.len() && pq.tokens.len() > 1 {
-            total += 18.0;
+            total += 20.0;
         }
     }
 
@@ -344,8 +467,18 @@ fn score_text_bm25f(pq: &ParsedQuery, text: &str, field_weight: f64) -> f64 {
         if hits > 0 {
             let ratio = (hits as f64) / (pq.cjk_grams.len() as f64);
             if ratio >= 0.5 {
-                total += 28.0 * ratio;
+                total += 30.0 * ratio;
+            } else {
+                total += 15.0 * ratio;
             }
+        }
+        let subseq_cjk = score_cjk_ordered_subsequence(&pq.cjk_chars, &low);
+        if subseq_cjk > 0.0 {
+            total += if hits == pq.cjk_grams.len() {
+                subseq_cjk * 0.25
+            } else {
+                subseq_cjk
+            };
         }
     }
 
@@ -1350,7 +1483,7 @@ fn search_agent_sessions(
         if let Some(vault_txt) = vault_fts_hits.get(&(c.harness.clone(), bare_sid)) {
             let fts_sc = score_text_bm25f(pq, vault_txt, 1.75).max(20.0);
             score += fts_sc;
-            matched_excerpt = extract_readable_jsonl_excerpt(vault_txt, &pq.clean_lower);
+            matched_excerpt = extract_readable_jsonl_excerpt(vault_txt, pq);
         }
 
         // 2) 关联文件命中提权
@@ -1369,7 +1502,7 @@ fn search_agent_sessions(
                         let ls = score_text_bm25f(pq, text, 1.45);
                         if ls > 15.0 {
                             score += ls;
-                            matched_excerpt = extract_readable_jsonl_excerpt(text, &pq.clean_lower);
+                            matched_excerpt = extract_readable_jsonl_excerpt(text, pq);
                             break;
                         }
                     }
@@ -1385,7 +1518,7 @@ fn search_agent_sessions(
                             if prose_sc > 12.0 || !raw_line.trim_start().starts_with('{') {
                                 score += prose_sc.max(ls);
                                 matched_excerpt =
-                                    extract_readable_jsonl_excerpt(&clean_prose, &pq.clean_lower);
+                                    extract_readable_jsonl_excerpt(&clean_prose, pq);
                                 break;
                             }
                         }
@@ -1414,7 +1547,7 @@ fn search_agent_sessions(
                             let clean_prose = extract_clean_prose_from_raw_line(raw_line);
                             score += score_text_bm25f(pq, &clean_prose, 1.45).max(ls);
                             matched_excerpt =
-                                extract_readable_jsonl_excerpt(&clean_prose, &pq.clean_lower);
+                                extract_readable_jsonl_excerpt(&clean_prose, pq);
                             break;
                         }
                     }
@@ -1453,7 +1586,7 @@ fn search_agent_sessions(
     }
 }
 
-fn extract_readable_jsonl_excerpt(raw_line: &str, needle_lower: &str) -> String {
+fn extract_readable_jsonl_excerpt(raw_line: &str, pq: &ParsedQuery) -> String {
     let prose = extract_clean_prose_from_raw_line(raw_line);
     let cleaned = prose
         .replace("\\n", " ")
@@ -1463,20 +1596,49 @@ fn extract_readable_jsonl_excerpt(raw_line: &str, needle_lower: &str) -> String 
         .collect::<Vec<_>>()
         .join(" ");
     let low = cleaned.to_lowercase();
+    let needle_lower = &pq.clean_lower;
+    let mut hit_span: Option<(usize, usize)> = None;
     if !needle_lower.is_empty() {
-        if let Some(byte_pos) = low.find(needle_lower) {
-            let mut start = byte_pos.saturating_sub(54);
-            while start > 0 && !cleaned.is_char_boundary(start) {
-                start -= 1;
-            }
-            let mut end = (byte_pos + needle_lower.len() + 90).min(cleaned.len());
-            while end < cleaned.len() && !cleaned.is_char_boundary(end) {
-                end += 1;
-            }
-            let prefix = if start > 0 { "…" } else { "" };
-            let suffix = if end < cleaned.len() { "…" } else { "" };
-            return format!("{}{}{}", prefix, cleaned[start..end].trim(), suffix);
+        if let Some(byte_pos) = low.find(needle_lower.as_str()) {
+            hit_span = Some((byte_pos, needle_lower.len()));
         }
+        if hit_span.is_none() {
+            for tok in &pq.tokens {
+                if let Some(byte_pos) = low.find(tok.as_str()) {
+                    hit_span = Some((byte_pos, tok.len()));
+                    break;
+                }
+            }
+        }
+        if hit_span.is_none() {
+            for g in &pq.cjk_grams {
+                if let Some(byte_pos) = low.find(g.as_str()) {
+                    hit_span = Some((byte_pos, g.len()));
+                    break;
+                }
+            }
+        }
+        if hit_span.is_none() {
+            if let Some(&first_cjk) = pq.cjk_chars.first() {
+                let s = first_cjk.to_string();
+                if let Some(byte_pos) = low.find(s.as_str()) {
+                    hit_span = Some((byte_pos, s.len()));
+                }
+            }
+        }
+    }
+    if let Some((byte_pos, match_len)) = hit_span {
+        let mut start = byte_pos.saturating_sub(54);
+        while start > 0 && !cleaned.is_char_boundary(start) {
+            start -= 1;
+        }
+        let mut end = (byte_pos + match_len + 90).min(cleaned.len());
+        while end < cleaned.len() && !cleaned.is_char_boundary(end) {
+            end += 1;
+        }
+        let prefix = if start > 0 { "…" } else { "" };
+        let suffix = if end < cleaned.len() { "…" } else { "" };
+        return format!("{}{}{}", prefix, cleaned[start..end].trim(), suffix);
     }
     truncate_line(cleaned.trim(), 148)
 }

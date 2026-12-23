@@ -400,15 +400,27 @@
       --mhh-dot-bg: #12161f;
       --mhh-dot-glow-strong: 0 0 0 1px rgba(255, 255, 255, 0.94), 0 0 6px rgba(15, 23, 42, 0.48), 0 0 12px rgba(15, 23, 42, 0.2);
       --mhh-dot-glow-soft: 0 0 0 1px rgba(255, 255, 255, 0.6), 0 0 2px rgba(15, 23, 42, 0.16);
-      --mhh-border: var(--border, rgba(76, 98, 148, 0.14));
+      --mhh-border: var(--border, rgba(15, 23, 42, 0.12));
       --mhh-hover: color-mix(in srgb, var(--foreground, #121c2e) 6%, transparent);
       --mhh-fg: var(--foreground, #121c2e);
-      --mhh-muted: var(--muted-foreground, #465672);
+      --mhh-muted: var(--muted-foreground, #525866);
       --mhh-surface-bg: var(--editor-surface, var(--background, #ffffff));
-      --mhh-sidebar-bg: var(--worktree-sidebar, var(--sidebar, var(--background, #f5f8fe)));
+      --mhh-sidebar-bg: var(--worktree-sidebar, var(--sidebar, var(--background, #f6f7f9)));
       --mhh-card-bg: var(--card, var(--sidebar, #ffffff));
       --mhh-popover-bg: var(--popover, var(--card, #ffffff));
-      --mhh-accent: var(--primary, #2563eb);
+      --mhh-elevated-bg: color-mix(in srgb, var(--mhh-popover-bg) 97%, var(--mhh-fg) 3%);
+      --mhh-subtle-bg: var(--secondary, color-mix(in srgb, var(--mhh-fg) 4.5%, var(--mhh-surface-bg)));
+      --mhh-code-bg: var(--muted, color-mix(in srgb, var(--mhh-fg) 4%, var(--mhh-surface-bg)));
+      --mhh-rail-bg: var(--sidebar, var(--muted, color-mix(in srgb, var(--mhh-fg) 3.5%, var(--mhh-surface-bg))));
+      --mhh-accent: var(--primary, #18181b);
+      --mhh-accent-fg: var(--primary-foreground, #ffffff);
+      --mhh-accent-soft: color-mix(in srgb, var(--mhh-accent) 10%, transparent);
+      --mhh-accent-soft-hover: color-mix(in srgb, var(--mhh-accent) 16%, transparent);
+      --mhh-accent-border: color-mix(in srgb, var(--mhh-accent) 26%, var(--mhh-border));
+      --mhh-accent-ring: color-mix(in srgb, var(--ring, var(--mhh-accent)) 38%, var(--mhh-border));
+      --mhh-user-bubble-bg: var(--accent, var(--secondary, color-mix(in srgb, var(--mhh-fg) 5.5%, var(--mhh-surface-bg))));
+      --mhh-user-bubble-border: color-mix(in srgb, var(--mhh-fg) 8%, var(--mhh-border));
+      --mhh-user-bubble-fg: var(--accent-foreground, var(--mhh-fg));
     }
     html[data-mhh-theme="dark"],
     html.dark {
@@ -418,12 +430,24 @@
       --mhh-border: var(--border, rgba(255, 255, 255, 0.095));
       --mhh-hover: color-mix(in srgb, var(--foreground, #eef3fb) 6.5%, transparent);
       --mhh-fg: var(--foreground, #eef3fb);
-      --mhh-muted: var(--muted-foreground, #b1c0d6);
+      --mhh-muted: var(--muted-foreground, #a3aab8);
       --mhh-surface-bg: var(--editor-surface, var(--background, #14171d));
       --mhh-sidebar-bg: var(--worktree-sidebar, var(--sidebar, var(--background, #171717)));
       --mhh-card-bg: var(--card, var(--sidebar, #171717));
       --mhh-popover-bg: var(--popover, var(--card, #1c1f26));
-      --mhh-accent: var(--primary, #60a5fa);
+      --mhh-elevated-bg: color-mix(in srgb, var(--mhh-popover-bg) 94%, var(--mhh-fg) 6%);
+      --mhh-subtle-bg: var(--secondary, color-mix(in srgb, var(--mhh-fg) 5.5%, var(--mhh-surface-bg)));
+      --mhh-code-bg: var(--muted, color-mix(in srgb, var(--mhh-fg) 4.5%, var(--mhh-surface-bg)));
+      --mhh-rail-bg: var(--sidebar, var(--muted, color-mix(in srgb, var(--mhh-fg) 3.5%, var(--mhh-surface-bg))));
+      --mhh-accent: var(--primary, #e5e7eb);
+      --mhh-accent-fg: var(--primary-foreground, #111318);
+      --mhh-accent-soft: color-mix(in srgb, var(--mhh-accent) 12%, transparent);
+      --mhh-accent-soft-hover: color-mix(in srgb, var(--mhh-accent) 20%, transparent);
+      --mhh-accent-border: color-mix(in srgb, var(--mhh-accent) 28%, var(--mhh-border));
+      --mhh-accent-ring: color-mix(in srgb, var(--ring, var(--mhh-accent)) 42%, var(--mhh-border));
+      --mhh-user-bubble-bg: var(--accent, var(--secondary, color-mix(in srgb, var(--mhh-fg) 7.5%, var(--mhh-surface-bg))));
+      --mhh-user-bubble-border: color-mix(in srgb, var(--mhh-fg) 9%, var(--mhh-border));
+      --mhh-user-bubble-fg: var(--accent-foreground, var(--mhh-fg));
     }
 
     /* ---- 1. Decoupled Obsidian/Glacier Prism Optical Layer: ONLY active when Liquid Glass Dark/Light is selected (html[data-mhh-prism-optics="1"]); all other themes render 100% native Orca colors! ---- */
@@ -524,7 +548,7 @@
       transition: background 120ms ease;
     }
     .mhh-wb-session-row:hover {
-      background: rgba(136, 166, 240, 0.12);
+      background: var(--mhh-hover);
     }
     .mhh-wb-session-title {
       flex: 1 1 0%;
@@ -668,12 +692,8 @@
       width: 2px;
       height: 11px;
       border-radius: 2px;
-      background: #88a6f0;
+      background: var(--mhh-accent);
       flex-shrink: 0;
-    }
-    html[data-mhh-theme="light"] .mhh-fc-bar-accent,
-    html.light .mhh-fc-bar-accent {
-      background: #4568e6;
     }
     .mhh-fc-title {
       font: 620 11.4px/1.25 var(--mhh-font-sans);
@@ -682,16 +702,12 @@
     }
     .mhh-fc-branch {
       font: 500 10.2px/1.2 var(--mhh-font-mono);
-      color: rgba(146, 174, 226, 0.86);
+      color: var(--mhh-muted);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
       min-width: 0;
       flex: 1 1 auto;
-    }
-    html[data-mhh-theme="light"] .mhh-fc-branch,
-    html.light .mhh-fc-branch {
-      color: #4364a0;
     }
     .mhh-fc-totals {
       display: inline-flex;
@@ -701,11 +717,11 @@
       font: 580 10.2px/1.2 var(--mhh-font-mono);
       font-variant-numeric: tabular-nums;
     }
-    .mhh-fc-add { color: #88a6f0; }
+    .mhh-fc-add { color: #34d399; }
     .mhh-fc-del { color: #d47888; }
     .mhh-fc-cnt { color: var(--mhh-muted); opacity: 0.82; }
     html[data-mhh-theme="light"] .mhh-fc-add,
-    html.light .mhh-fc-add { color: #3d60d4; }
+    html.light .mhh-fc-add { color: #059669; }
     html[data-mhh-theme="light"] .mhh-fc-del,
     html.light .mhh-fc-del { color: #be5468; }
     .mhh-fc-rule {
@@ -767,18 +783,12 @@
     }
     .mhh-fc-cat-btn:hover {
       color: var(--mhh-fg);
-      border-color: rgba(136, 166, 240, 0.42);
+      border-color: var(--mhh-accent-border);
     }
     .mhh-fc-cat-btn.is-active {
-      color: #cfe0ff;
-      background: rgba(136, 166, 240, 0.16);
-      border-color: rgba(136, 166, 240, 0.44);
-    }
-    html[data-mhh-theme="light"] .mhh-fc-cat-btn.is-active,
-    html.light .mhh-fc-cat-btn.is-active {
-      color: #1d4ed8;
-      background: rgba(37, 99, 235, 0.11);
-      border-color: rgba(37, 99, 235, 0.34);
+      color: var(--mhh-fg);
+      background: var(--mhh-accent-soft);
+      border-color: var(--mhh-accent-border);
     }
     .mhh-fc-list {
       display: flex;
@@ -799,23 +809,18 @@
       transition: background 90ms ease;
     }
     .mhh-fc-row:hover {
-      background: rgba(136, 166, 240, 0.1);
-    }
-    html[data-mhh-theme="light"] .mhh-fc-row:hover,
-    html.light .mhh-fc-row:hover {
-      background: rgba(37, 99, 235, 0.065);
+      background: var(--mhh-hover);
     }
     .mhh-fc-code {
       width: 12px;
       font: 660 9.8px/1 var(--mhh-font-mono);
-      color: #88a6f0;
+      color: var(--mhh-muted);
       flex-shrink: 0;
       text-align: center;
     }
     .mhh-fc-code.is-D { color: #d47888; }
-    .mhh-fc-code.is-A, .mhh-fc-code.is-U { color: #7ea4e8; }
+    .mhh-fc-code.is-A, .mhh-fc-code.is-U { color: #34d399; }
     .mhh-fc-code.is-E { color: #67c5a8; }
-    html[data-mhh-theme="light"] .mhh-fc-code { color: #3d60d4; }
     html[data-mhh-theme="light"] .mhh-fc-code.is-D { color: #be5468; }
     .mhh-fc-fmt {
       font: 640 8.6px/1 var(--mhh-font-mono);
@@ -823,8 +828,8 @@
       border-radius: 3.5px;
       letter-spacing: 0.02em;
       flex-shrink: 0;
-      background: rgba(136, 166, 240, 0.14);
-      color: #b4cdfa;
+      background: var(--mhh-subtle-bg);
+      color: var(--mhh-muted);
     }
     .mhh-fc-fmt.cat-deck { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
     .mhh-fc-fmt.cat-doc { background: rgba(52, 211, 153, 0.14); color: #6ee7b7; }
@@ -964,14 +969,8 @@
       cursor: pointer;
     }
     .mhh-ud-seg-btn.is-active {
-      background: rgba(136, 166, 240, 0.24);
+      background: var(--mhh-accent-soft);
       color: var(--mhh-fg);
-    }
-    html[data-mhh-theme="light"] .mhh-ud-seg-btn.is-active,
-    html.light .mhh-ud-seg-btn.is-active {
-      background: #ffffff;
-      color: #1d4ed8;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
     }
     .mhh-ud-scroll {
       flex: 1 1 auto;
@@ -985,8 +984,8 @@
     .mhh-ud-notice {
       padding: 7px 10px;
       border-radius: 7px;
-      border: 1px solid rgba(136, 166, 240, 0.25);
-      background: rgba(136, 166, 240, 0.08);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-subtle-bg);
       font-size: 11.4px;
       line-height: 1.45;
       color: var(--mhh-fg);
@@ -1031,7 +1030,7 @@
       border-radius: 999px;
       font-size: 9.8px;
     }
-    .mhh-ud-sec-status.is-modified { background: rgba(136, 166, 240, 0.18); color: #9ec0ff; }
+    .mhh-ud-sec-status.is-modified { background: var(--mhh-accent-soft); color: var(--mhh-fg); }
     .mhh-ud-sec-status.is-added { background: rgba(52, 211, 153, 0.18); color: #6ee7b7; }
     .mhh-ud-sec-status.is-deleted { background: rgba(244, 114, 136, 0.18); color: #fda4af; }
     .mhh-ud-sec-status.is-unchanged { background: rgba(148, 163, 184, 0.14); color: var(--mhh-muted); }
@@ -1064,13 +1063,11 @@
     }
     .mhh-ud-row.is-add { background: rgba(46, 160, 112, 0.11); }
     .mhh-ud-row.is-del { background: rgba(235, 92, 115, 0.11); }
-    .mhh-ud-row.is-mod { background: rgba(136, 166, 240, 0.075); }
+    .mhh-ud-row.is-mod { background: var(--mhh-accent-soft); }
     html[data-mhh-theme="light"] .mhh-ud-row.is-add,
     html.light .mhh-ud-row.is-add { background: rgba(16, 185, 129, 0.09); }
     html[data-mhh-theme="light"] .mhh-ud-row.is-del,
     html.light .mhh-ud-row.is-del { background: rgba(225, 29, 72, 0.075); }
-    html[data-mhh-theme="light"] .mhh-ud-row.is-mod,
-    html.light .mhh-ud-row.is-mod { background: rgba(59, 130, 246, 0.06); }
     .mhh-ud-sign {
       font: 700 11px/1.62 var(--mhh-font-mono);
       opacity: 0.72;
@@ -1079,7 +1076,7 @@
     }
     .mhh-ud-row.is-add .mhh-ud-sign { color: #34d399; }
     .mhh-ud-row.is-del .mhh-ud-sign { color: #f87171; }
-    .mhh-ud-row.is-mod .mhh-ud-sign { color: #88a6f0; }
+    .mhh-ud-row.is-mod .mhh-ud-sign { color: var(--mhh-accent); }
     del.mhh-ud-del {
       background: rgba(244, 63, 94, 0.24);
       color: #fda4af;
@@ -1434,7 +1431,7 @@
       width: 2.5px;
       height: 88px;
       opacity: 1;
-      background: rgba(136, 166, 240, 0.78);
+      background: var(--mhh-accent);
     }
     #mhh-orca-briefing-edge-cue.is-hidden {
       opacity: 0 !important;
@@ -1445,7 +1442,7 @@
     }
     html[data-mhh-theme="light"] #mhh-orca-briefing-edge-cue.is-armed,
     html.light #mhh-orca-briefing-edge-cue.is-armed {
-      background: rgba(37, 99, 235, 0.64);
+      background: var(--mhh-accent);
     }
     #mhh-orca-vault-deck {
       position: fixed;
@@ -1627,7 +1624,7 @@
       transition: background 110ms ease;
     }
     .mhh-rtd-resizer:hover {
-      background: rgba(59, 130, 246, 0.65);
+      background: var(--mhh-accent-border);
     }
     #mhh-orca-right-terminal-dock.is-collapsed {
       display: none !important;
@@ -1660,7 +1657,7 @@
       font-size: 11px;
       font-weight: 650;
       letter-spacing: 0.03em;
-      border-bottom: 1.5px solid #60a5fa;
+      border-bottom: 1.5px solid var(--mhh-accent);
     }
     .mhh-rtd-shell-pill {
       display: inline-flex;
@@ -1737,11 +1734,11 @@
       align-items: center;
       gap: 6px;
       padding: 4px 10px 6px;
-      border-top: 1px solid rgba(128, 146, 180, 0.14);
+      border-top: 1px solid var(--mhh-border);
       flex-shrink: 0;
     }
     .mhh-rtd-prompt {
-      color: #60a5fa;
+      color: var(--mhh-accent);
       font-size: var(--mhh-terminal-font-size, 11.2px);
       font-weight: 700;
       flex-shrink: 0;
@@ -2028,18 +2025,52 @@
       --mhh-dot-glow-strong: 0 0 0 1.4px rgba(255, 255, 255, 0.95), 0 0 6px 1px rgba(37, 99, 235, 0.38);
     }
 
-    /* Dynamic Shattered Liquid-Crystal Stream Memory Icon (16 fine razor crystal slivers & micro-flakes flowing in a Cherenkov vortex) */
+    /* Dynamic Shattered Liquid-Crystal Stream Memory Icon (16 fine razor slivers: White-Grey Halo in Dark Theme, Obsidian Black in Light Theme) */
     .mhh-memory-prism-3d {
+      --mhh-tess-flow-0: #f8fafc;
+      --mhh-tess-flow-1: #cbd5e1;
+      --mhh-tess-flow-2: #94a3b8;
+      --mhh-tess-a0: #ffffff;
+      --mhh-tess-a1: #e2e8f0;
+      --mhh-tess-a2: #94a3b8;
+      --mhh-tess-b0: #ffffff;
+      --mhh-tess-b1: #cbd5e1;
+      --mhh-tess-b2: #64748b;
+      --mhh-tess-c0: #f1f5f9;
+      --mhh-tess-c1: #cbd5e1;
+      --mhh-tess-c2: #71717a;
+      --mhh-tess-rim: rgba(255, 255, 255, 0.85);
+      --mhh-tess-f1: #ffffff;
+      --mhh-tess-f2: #e2e8f0;
+      --mhh-tess-f3: #cbd5e1;
+      --mhh-tess-f4: #a1a1aa;
       width: 15px;
       height: 15px;
       flex-shrink: 0;
       overflow: visible;
       transform-style: preserve-3d;
-      filter: drop-shadow(0 0 1.25px rgba(56, 189, 248, 0.62)) drop-shadow(0 0 2.6px rgba(99, 102, 241, 0.28));
+      filter: drop-shadow(0 0 1.45px rgba(255, 255, 255, 0.56)) drop-shadow(0 0 3.4px rgba(203, 213, 225, 0.28));
     }
     html.light .mhh-memory-prism-3d,
     html[data-mhh-theme="light"] .mhh-memory-prism-3d {
-      filter: drop-shadow(0 0 1.1px rgba(2, 132, 199, 0.48)) drop-shadow(0 0 2.2px rgba(79, 70, 229, 0.26));
+      --mhh-tess-flow-0: #09090b;
+      --mhh-tess-flow-1: #18181b;
+      --mhh-tess-flow-2: #3f3f46;
+      --mhh-tess-a0: #3f3f46;
+      --mhh-tess-a1: #18181b;
+      --mhh-tess-a2: #09090b;
+      --mhh-tess-b0: #52525b;
+      --mhh-tess-b1: #27272a;
+      --mhh-tess-b2: #09090b;
+      --mhh-tess-c0: #3f3f46;
+      --mhh-tess-c1: #1c1f26;
+      --mhh-tess-c2: #09090b;
+      --mhh-tess-rim: rgba(9, 9, 11, 0.68);
+      --mhh-tess-f1: #09090b;
+      --mhh-tess-f2: #18181b;
+      --mhh-tess-f3: #27272a;
+      --mhh-tess-f4: #3f3f46;
+      filter: drop-shadow(0 0 1.15px rgba(9, 9, 11, 0.36)) drop-shadow(0 0 2.6px rgba(24, 24, 27, 0.18));
     }
     .mhh-tess-flow-line {
       stroke-dasharray: 5.5 9.5;
@@ -2123,7 +2154,11 @@
       opacity: 0.98;
     }
     .mhh-ti-quiet-btn[data-open-session-memory]:hover .mhh-memory-prism-3d {
-      filter: drop-shadow(0 0 2.2px rgba(56, 189, 248, 0.92)) drop-shadow(0 0 5px rgba(129, 140, 248, 0.52));
+      filter: drop-shadow(0 0 2.2px rgba(255, 255, 255, 0.82)) drop-shadow(0 0 5px rgba(203, 213, 225, 0.42));
+    }
+    html.light .mhh-ti-quiet-btn[data-open-session-memory]:hover .mhh-memory-prism-3d,
+    html[data-mhh-theme="light"] .mhh-ti-quiet-btn[data-open-session-memory]:hover .mhh-memory-prism-3d {
+      filter: drop-shadow(0 0 1.8px rgba(9, 9, 11, 0.52)) drop-shadow(0 0 4.2px rgba(24, 24, 27, 0.28));
     }
     .mhh-ti-quiet-btn[data-open-session-memory]:hover .mhh-tess-vortex {
       animation-duration: 4.4s;
@@ -2517,8 +2552,8 @@
       flex-shrink: 0;
     }
     .mhh-ti-turn.is-omni-jump-highlight {
-      outline: 1px solid rgba(96, 165, 250, 0.55);
-      background: rgba(59, 130, 246, 0.08);
+      outline: 1px solid var(--mhh-accent-ring);
+      background: var(--mhh-accent-soft);
       border-radius: 12px;
       transition: outline-color 600ms ease, background 600ms ease;
     }
@@ -2540,21 +2575,18 @@
       padding: 2.5px 7.5px;
       border-radius: 999px;
       font: 600 10px/1.2 var(--mhh-font-mono);
-      color: #60a5fa;
-      background: rgba(59, 130, 246, 0.12);
-      border: 1px solid rgba(96, 165, 250, 0.24);
+      color: var(--mhh-fg);
+      background: var(--mhh-accent-soft);
+      border: 1px solid var(--mhh-accent-border);
       white-space: nowrap;
-    }
-    html.light .mhh-omni-perf {
-      color: #1d4ed8;
     }
     .mhh-omni-domains {
       display: flex;
       align-items: center;
       gap: 5px;
       padding: 6px 15px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.11);
-      background: rgba(148, 163, 184, 0.035);
+      border-bottom: 1px solid var(--mhh-border);
+      background: color-mix(in srgb, var(--mhh-fg) 2.5%, transparent);
     }
     .mhh-omni-dom-pill {
       height: 22px;
@@ -2572,13 +2604,12 @@
     }
     .mhh-omni-dom-pill:hover {
       color: var(--mhh-fg);
-      background: rgba(148, 163, 184, 0.09);
+      background: var(--mhh-hover);
     }
     .mhh-omni-dom-pill.is-active {
-      color: #ffffff;
-      background: #2563eb;
-      border-color: rgba(96, 165, 250, 0.55);
-      box-shadow: 0 1px 4px rgba(37, 99, 235, 0.32);
+      color: var(--mhh-accent-fg);
+      background: var(--mhh-accent);
+      border-color: var(--mhh-accent-border);
     }
     .mhh-omni-main {
       flex: 1 1 0%;
@@ -2608,12 +2639,8 @@
       background: rgba(148, 163, 184, 0.08);
     }
     .mhh-omni-item.is-selected {
-      background: rgba(59, 130, 246, 0.16);
-      border-color: rgba(96, 165, 250, 0.35);
-    }
-    html.light .mhh-omni-item.is-selected {
-      background: rgba(37, 99, 235, 0.11);
-      border-color: rgba(37, 99, 235, 0.28);
+      background: var(--mhh-accent-soft);
+      border-color: var(--mhh-accent-border);
     }
     .mhh-omni-item-body {
       flex: 1 1 0%;
@@ -2630,11 +2657,18 @@
       text-overflow: ellipsis;
     }
     .mhh-omni-item-title mark,
-    .mhh-omni-preview-line mark {
-      background: rgba(250, 204, 21, 0.26);
-      color: inherit;
+    .mhh-omni-item-sub mark,
+    .mhh-omni-item-snip mark,
+    .mhh-omni-prev-title mark,
+    .mhh-omni-prev-path mark,
+    .mhh-omni-preview-line mark,
+    .mhh-fv-meta mark {
+      background: color-mix(in srgb, #facc15 30%, transparent);
+      color: var(--mhh-fg);
       border-radius: 3px;
       padding: 0 1.5px;
+      font-weight: 620;
+      box-shadow: inset 0 -1px 0 rgba(250, 204, 21, 0.55);
     }
     .mhh-omni-item-sub {
       font: 450 10.6px/1.25 var(--mhh-font-sans);
@@ -2642,6 +2676,32 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+    .mhh-omni-item-snip {
+      font: 440 10.5px/1.3 var(--mhh-font-mono);
+      color: color-mix(in srgb, var(--mhh-fg) 76%, var(--mhh-muted));
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 1px;
+      opacity: 0.92;
+    }
+    .mhh-omni-dom-cnt {
+      font: 600 9.6px/1 var(--mhh-font-mono);
+      opacity: 0.78;
+      padding: 1px 4px;
+      border-radius: 999px;
+      background: color-mix(in srgb, currentColor 12%, transparent);
+    }
+    .mhh-omni-rank-top {
+      font: 680 9px/1 var(--mhh-font-mono);
+      letter-spacing: 0.03em;
+      padding: 2px 5px;
+      border-radius: 4px;
+      color: var(--mhh-accent-fg);
+      background: var(--mhh-accent);
+      margin-right: 4px;
+      vertical-align: middle;
     }
     .mhh-omni-badge {
       flex: 0 0 auto;
@@ -2679,14 +2739,11 @@
       display: flex;
       flex-direction: column;
       border-radius: 10px;
-      border: 1px solid rgba(148, 163, 184, 0.15);
-      background: rgba(2, 6, 23, 0.34);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-code-bg);
       padding: 6px 0;
       font: 450 11.4px/1.55 var(--mhh-font-mono);
       overflow-x: auto;
-    }
-    html.light .mhh-omni-code-box {
-      background: rgba(241, 245, 249, 0.85);
     }
     .mhh-omni-preview-line {
       display: flex;
@@ -2695,8 +2752,8 @@
       white-space: pre;
     }
     .mhh-omni-preview-line.is-hit {
-      background: rgba(59, 130, 246, 0.18);
-      border-left: 2.5px solid #3b82f6;
+      background: var(--mhh-accent-soft);
+      border-left: 2.5px solid var(--mhh-accent);
       padding-left: 7.5px;
       font-weight: 560;
     }
@@ -3186,19 +3243,12 @@
       max-width: calc(100% - 11px);
       box-sizing: border-box;
       flex-shrink: 0;
-      border-left: 1px solid rgba(138, 166, 226, 0.23);
+      border-left: 1px solid var(--mhh-border);
       transition: border-color 140ms ease;
-    }
-    html.light .mhh-ut-children {
-      border-left-color: rgba(74, 102, 168, 0.22);
     }
     .mhh-ut-branch-wrap:hover > .mhh-ut-children,
     .mhh-ut-conv-wrap:hover > .mhh-ut-children {
-      border-left-color: rgba(138, 168, 242, 0.38);
-    }
-    html.light .mhh-ut-branch-wrap:hover > .mhh-ut-children,
-    html.light .mhh-ut-conv-wrap:hover > .mhh-ut-children {
-      border-left-color: rgba(69, 104, 230, 0.36);
+      border-left-color: var(--mhh-accent-border);
     }
     .mhh-ut-dir-hdr {
       display: flex;
@@ -3216,7 +3266,7 @@
       background: var(--mhh-hover);
     }
     .mhh-folder-svg {
-      color: #6f93eb;
+      color: var(--mhh-muted);
       flex-shrink: 0;
       display: block;
     }
@@ -3336,14 +3386,10 @@
       padding: 2.5px 7px;
       flex-shrink: 0;
       border-radius: 6px;
-      border: 1px solid rgba(136, 166, 240, 0.16);
-      background: linear-gradient(90deg, rgba(132, 164, 242, 0.09), rgba(255, 255, 255, 0.02));
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-subtle-bg);
       font-size: 10.1px;
       color: var(--mhh-muted);
-    }
-    html.light .mhh-session-work-strip {
-      background: linear-gradient(90deg, rgba(69, 104, 230, 0.075), rgba(255, 255, 255, 0.72));
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
     }
     .mhh-sws-agent,
     .mhh-sws-files {
@@ -3369,11 +3415,8 @@
     }
     .mhh-sws-files {
       flex-shrink: 0;
-      color: #93b4f8;
+      color: var(--mhh-fg);
       font-variant-numeric: tabular-nums;
-    }
-    html.light .mhh-sws-files {
-      color: #3659dc;
     }
     .mhh-sws-agent:hover,
     .mhh-sws-files:hover {
@@ -3651,7 +3694,7 @@
       display: block;
     }
     .mhh-git-delta {
-      color: #8eaaf0;
+      color: var(--mhh-muted);
       font-size: 9.8px;
       font-weight: 620;
       border: 0;
@@ -3659,9 +3702,6 @@
       padding: 0;
       cursor: pointer;
       font-variant-numeric: tabular-nums;
-    }
-    html.light .mhh-git-delta {
-      color: #3d60d4;
     }
     .mhh-breath-dot {
       width: 6px;
@@ -3873,15 +3913,11 @@
       bottom: 0;
       left: 2px;
       width: 1px;
-      background: rgba(255, 255, 255, 0.088);
+      background: var(--mhh-border);
       transition: background 120ms ease;
     }
-    html[data-mhh-theme="light"] .mhh-ti-split-resizer::after,
-    html.light .mhh-ti-split-resizer::after {
-      background: rgba(84, 108, 162, 0.15);
-    }
     .mhh-ti-split-resizer:hover::after {
-      background: rgba(96, 165, 250, 0.72);
+      background: var(--mhh-accent);
       width: 2px;
     }
     .mhh-ti-split-resizer[hidden],
@@ -3896,14 +3932,10 @@
       min-height: 0;
       display: flex;
       flex-direction: column;
-      background: rgba(13, 16, 23, 0.36);
+      background: var(--mhh-code-bg);
       backdrop-filter: blur(10px);
       -webkit-backdrop-filter: blur(10px);
       overflow: hidden;
-    }
-    html[data-mhh-theme="light"] .mhh-ti-split-pane,
-    html.light .mhh-ti-split-pane {
-      background: rgba(255, 255, 255, 0.56);
     }
     .mhh-ti-split-hdr {
       flex: 0 0 33px;
@@ -3931,14 +3963,10 @@
     .mhh-ti-split-line-pill {
       padding: 1.5px 5.5px;
       border-radius: 5px;
-      background: rgba(59, 130, 246, 0.16);
-      color: #93c5fd;
+      background: var(--mhh-accent-soft);
+      color: var(--mhh-fg);
       font: 620 9.8px/1.2 var(--mhh-font-mono);
       flex-shrink: 0;
-    }
-    html[data-mhh-theme="light"] .mhh-ti-split-line-pill,
-    html.light .mhh-ti-split-line-pill {
-      color: #1d4ed8;
     }
     .mhh-ti-split-acts {
       display: inline-flex;
@@ -3964,13 +3992,8 @@
       white-space: pre;
     }
     .mhh-ti-split-code-line.is-target-line {
-      background: rgba(59, 130, 246, 0.17);
-      box-shadow: inset 2px 0 0 #60a5fa;
-    }
-    html[data-mhh-theme="light"] .mhh-ti-split-code-line.is-target-line,
-    html.light .mhh-ti-split-code-line.is-target-line {
-      background: rgba(59, 130, 246, 0.13);
-      box-shadow: inset 2px 0 0 #2563eb;
+      background: var(--mhh-accent-soft);
+      box-shadow: inset 2px 0 0 var(--mhh-accent);
     }
     .mhh-ti-split-ln {
       width: 48px;
@@ -3987,11 +4010,7 @@
       min-width: 0;
     }
     .mhh-ti-split-code-line:hover {
-      background: rgba(136, 166, 240, 0.065);
-    }
-    html[data-mhh-theme="light"] .mhh-ti-split-code-line:hover,
-    html.light .mhh-ti-split-code-line:hover {
-      background: rgba(37, 99, 235, 0.045);
+      background: var(--mhh-hover);
     }
 
     /* ---- Multi-Language IDE Syntax Highlighting Palette (Dark Obsidian Prism & Light Glacier Clear) ---- */
@@ -4042,7 +4061,7 @@
       align-items: center;
       gap: 6px;
       padding: 7px 18px;
-      border-bottom: 1px solid rgba(128, 146, 180, 0.13);
+      border-bottom: 1px solid var(--mhh-border);
       overflow-x: auto;
       flex-shrink: 0;
     }
@@ -4062,8 +4081,8 @@
       height: 23px;
       padding: 0 9px;
       border-radius: 6px;
-      border: 1px solid rgba(69, 104, 230, 0.24);
-      background: rgba(69, 104, 230, 0.08);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-subtle-bg);
       color: inherit;
       font: 500 11.5px/1 var(--mhh-font-mono);
       cursor: pointer;
@@ -4071,8 +4090,8 @@
       transition: background 0.14s ease, border-color 0.14s ease;
     }
     .mhh-ti-file-chip:hover {
-      background: rgba(69, 104, 230, 0.18);
-      border-color: rgba(69, 104, 230, 0.48);
+      background: var(--mhh-hover);
+      border-color: var(--mhh-accent-border);
     }
     .mhh-ti-stream {
       flex: 1 1 auto;
@@ -4095,7 +4114,8 @@
     .mhh-ti-turn.is-user {
       align-items: flex-end;
     }
-    .mhh-ti-turn.is-user > .mhh-ti-role {
+    .mhh-ti-turn.is-user > .mhh-ti-role,
+    .mhh-ti-turn.is-user .mhh-ti-role {
       display: none !important;
     }
     .mhh-ti-role {
@@ -4131,12 +4151,9 @@
       padding: 10px 15px;
       border-radius: 13px;
       white-space: pre-wrap;
-      border: 1px solid rgba(69, 104, 230, 0.3);
-      background: linear-gradient(135deg, rgba(69, 104, 230, 0.14), rgba(45, 132, 244, 0.1));
-    }
-    html.dark .mhh-ti-turn.is-user .mhh-ti-bubble {
-      background: linear-gradient(135deg, rgba(58, 86, 168, 0.32), rgba(38, 56, 102, 0.36));
-      border-color: rgba(136, 166, 240, 0.28);
+      border: 1px solid var(--mhh-user-bubble-border);
+      background: var(--mhh-user-bubble-bg);
+      color: var(--mhh-user-bubble-fg);
     }
 
     /* Symbiotic Liquid Glass & Native Orca Styling */
@@ -4178,8 +4195,8 @@
     .mhh-md-quote {
       margin: 2px 0;
       padding: 6px 12px;
-      border-left: 2.5px solid rgba(132, 164, 242, 0.58);
-      background: rgba(132, 164, 242, 0.065);
+      border-left: 2.5px solid var(--mhh-accent-border);
+      background: color-mix(in srgb, var(--mhh-fg) 4.2%, transparent);
       border-radius: 0 7px 7px 0;
       color: var(--mhh-fg);
     }
@@ -4217,36 +4234,26 @@
       border: 0;
       border-radius: 5px;
       background: transparent;
-      color: #2563eb;
+      color: var(--mhh-accent);
       font: 550 13.1px/1.4 var(--mhh-font-sans);
-      text-decoration: none;
+      text-decoration: underline;
+      text-decoration-color: color-mix(in srgb, var(--mhh-accent) 36%, transparent);
+      text-underline-offset: 2.5px;
       vertical-align: baseline;
       cursor: pointer;
-      transition: background 110ms ease, color 110ms ease;
-    }
-    html.dark .mhh-md-file-link,
-    html.dark .mhh-md-ext-link {
-      color: #63a4ff;
+      transition: background 110ms ease, color 110ms ease, text-decoration-color 110ms ease;
     }
     .mhh-md-file-link:hover,
     .mhh-md-ext-link:hover {
-      background: rgba(99, 164, 255, 0.13);
-      text-decoration: underline;
-      text-underline-offset: 2.5px;
+      background: var(--mhh-accent-soft);
+      text-decoration-color: currentColor;
     }
     .mhh-md-code-wrap {
       margin: 6px 0;
       border-radius: 11px;
       overflow: hidden;
-      border: 1px solid rgba(128, 146, 180, 0.22);
-      background: rgba(15, 23, 42, 0.048);
-      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-    }
-    html.dark .mhh-md-code-wrap,
-    html[data-mhh-theme="dark"] .mhh-md-code-wrap {
-      background: rgba(11, 14, 21, 0.76);
-      border-color: rgba(136, 166, 240, 0.17);
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-code-bg);
     }
     .mhh-md-code-hdr {
       display: flex;
@@ -4254,10 +4261,10 @@
       justify-content: space-between;
       gap: 8px;
       padding: 6px 12px;
-      border-bottom: 1px solid rgba(128, 146, 180, 0.14);
+      border-bottom: 1px solid var(--mhh-border);
       font: 600 10.8px/1 var(--mhh-font-mono);
       color: var(--mhh-muted);
-      background: rgba(128, 146, 180, 0.065);
+      background: color-mix(in srgb, var(--mhh-fg) 3%, transparent);
     }
     .mhh-md-code-hdr-acts {
       display: inline-flex;
@@ -4280,7 +4287,7 @@
     .mhh-md-code-copy:hover {
       color: var(--mhh-fg);
       background: var(--mhh-hover);
-      border-color: rgba(136, 166, 240, 0.38);
+      border-color: var(--mhh-accent-border);
     }
     .mhh-md-code-copy:active {
       transform: scale(0.96);
@@ -4317,17 +4324,12 @@
       margin: 8px 0;
       padding: 13px 18px;
       border-radius: 11px;
-      border: 1px solid rgba(136, 166, 240, 0.16);
-      background: rgba(136, 166, 240, 0.045);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-code-bg);
       overflow-x: auto;
       overflow-y: hidden;
       text-align: center;
       color: var(--mhh-fg);
-    }
-    html[data-mhh-theme="light"] .mhh-md-math-block,
-    html.light .mhh-md-math-block {
-      background: rgba(69, 104, 230, 0.038);
-      border-color: rgba(74, 96, 148, 0.14);
     }
     .mhh-md-math-block .katex-display {
       margin: 0.15em 0 !important;
@@ -4340,15 +4342,11 @@
       padding: 2px 7px;
       border-radius: 5px;
       border: 1px solid var(--mhh-border);
-      background: rgba(20, 24, 34, 0.86);
+      background: var(--mhh-elevated-bg);
       color: var(--mhh-muted);
       font: 550 9.8px/1.25 var(--mhh-font-sans);
       cursor: pointer;
       transition: opacity 120ms ease, color 110ms ease;
-    }
-    html[data-mhh-theme="light"] .mhh-md-math-copy,
-    html.light .mhh-md-math-copy {
-      background: rgba(255, 255, 255, 0.92);
     }
     .mhh-md-math-block:hover .mhh-md-math-copy {
       opacity: 1;
@@ -4360,9 +4358,9 @@
       margin: 6px 0;
       padding: 9px 13px;
       border-radius: 9px;
-      border: 1px solid rgba(136, 166, 240, 0.22);
-      border-left: 3px solid #60a5fa;
-      background: rgba(59, 130, 246, 0.075);
+      border: 1px solid var(--mhh-border);
+      border-left: 3px solid var(--mhh-accent);
+      background: var(--mhh-subtle-bg);
       display: flex;
       flex-direction: column;
       gap: 4px;
@@ -4432,8 +4430,9 @@
       cursor: pointer;
     }
     .mhh-md-fig-btn:hover {
-      background: rgba(37, 99, 235, 0.88);
-      border-color: rgba(147, 197, 253, 0.55);
+      background: var(--mhh-accent);
+      color: var(--mhh-accent-fg);
+      border-color: var(--mhh-accent-border);
     }
     .mhh-md-figcaption {
       padding: 6px 11px;
@@ -4474,9 +4473,9 @@
       color: transparent;
     }
     .mhh-md-task-chk.is-checked {
-      background: rgba(59, 130, 246, 0.88);
-      border-color: rgba(96, 165, 250, 0.95);
-      color: #ffffff;
+      background: var(--mhh-accent);
+      border-color: var(--mhh-accent);
+      color: var(--mhh-accent-fg);
     }
 
     /* Screenshot 2 Native Rounded-Square Attachment Gallery Above User Message Bubble */
@@ -4496,14 +4495,14 @@
       height: 68px;
       padding: 6px 11px 6px 9px;
       border-radius: 12px;
-      border: 1px solid rgba(255, 255, 255, 0.13);
-      background: rgba(20, 24, 33, 0.78);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-subtle-bg);
       color: inherit;
       font: 520 11.4px/1.28 var(--mhh-font-sans);
       cursor: pointer;
       max-width: 220px;
       overflow: hidden;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
       transition: border-color 130ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 130ms ease;
     }
     .mhh-turn-att-card.is-image-tile {
@@ -4511,18 +4510,12 @@
       height: 68px;
       padding: 0;
       justify-content: center;
-      background: rgba(14, 17, 24, 0.88);
-    }
-    html[data-mhh-theme="light"] .mhh-turn-att-card,
-    html.light .mhh-turn-att-card {
-      background: rgba(255, 255, 255, 0.94);
-      border-color: rgba(15, 23, 42, 0.12);
-      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
+      background: var(--mhh-code-bg);
     }
     .mhh-turn-att-card:hover {
-      border-color: rgba(147, 197, 253, 0.56);
+      border-color: var(--mhh-accent-border);
       transform: translateY(-1.5px);
-      box-shadow: 0 7px 18px rgba(0, 0, 0, 0.3);
+      box-shadow: 0 7px 18px rgba(0, 0, 0, 0.24);
     }
     .mhh-turn-att-thumb {
       width: 100%;
@@ -4562,25 +4555,18 @@
       height: 27px;
       padding: 0 12px;
       border-radius: 999px;
-      border: 1px solid rgba(136, 166, 240, 0.34);
-      background: rgba(22, 27, 38, 0.92);
-      color: #e6efff;
+      border: 1px solid var(--mhh-accent-border);
+      background: var(--mhh-elevated-bg);
+      color: var(--mhh-fg);
       font: 590 11.4px/1 var(--mhh-font-sans);
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
       backdrop-filter: blur(12px);
       cursor: pointer;
       animation: mhhCrispPopIn 130ms cubic-bezier(0.22, 1, 0.36, 1);
       transition: background 110ms ease, border-color 110ms ease, transform 100ms ease;
     }
-    html[data-mhh-theme="light"] .mhh-ti-jump-latest,
-    html.light .mhh-ti-jump-latest {
-      background: rgba(255, 255, 255, 0.96);
-      color: #1e3a8a;
-      border-color: rgba(59, 130, 246, 0.32);
-      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
-    }
     .mhh-ti-jump-latest:hover {
-      border-color: rgba(96, 165, 250, 0.68);
+      border-color: var(--mhh-accent-ring);
       transform: translateX(-50%) translateY(-1px);
     }
     .mhh-ti-jump-latest[hidden] {
@@ -4867,24 +4853,19 @@
       height: 21px;
       padding: 0 8.5px;
       border-radius: 999px;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background: rgba(148, 163, 184, 0.06);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-subtle-bg);
       color: color-mix(in srgb, var(--mhh-fg) 84%, var(--mhh-muted));
       font: 500 11px/1 var(--mhh-font-sans);
       font-variant-numeric: tabular-nums;
       cursor: pointer;
       transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
     }
-    html[data-mhh-theme="light"] .mhh-ti-cot-diff-pill,
-    html.light .mhh-ti-cot-diff-pill {
-      background: rgba(248, 250, 253, 0.94);
-      border-color: rgba(15, 23, 42, 0.12);
-    }
     .mhh-ti-cot-diff-pill:hover,
     .mhh-ti-cot-diff-pill.is-hover-open {
       color: var(--mhh-fg);
-      border-color: rgba(96, 165, 250, 0.44);
-      background: rgba(96, 165, 250, 0.11);
+      border-color: var(--mhh-accent-border);
+      background: var(--mhh-accent-soft);
     }
     .mhh-ti-cot.is-expanded .mhh-ti-cot-diff-pill {
       display: none !important;
@@ -4902,21 +4883,16 @@
       height: 18px;
       padding: 0 6.5px;
       border-radius: 5px;
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      background: rgba(255, 255, 255, 0.055);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-subtle-bg);
       color: var(--mhh-fg);
       font: 520 10.2px/1 var(--mhh-font-sans);
       cursor: pointer;
       transition: background 110ms ease, border-color 110ms ease;
     }
-    html[data-mhh-theme="light"] .mhh-ti-cot-review-mini,
-    html.light .mhh-ti-cot-review-mini {
-      background: #ffffff;
-      border-color: rgba(15, 23, 42, 0.14);
-    }
     .mhh-ti-cot-review-mini:hover {
-      border-color: rgba(96, 165, 250, 0.48);
-      background: rgba(96, 165, 250, 0.12);
+      border-color: var(--mhh-accent-border);
+      background: var(--mhh-accent-soft);
     }
 
     /* Hover Copy & Reuse Message Action Bar Under User & Assistant Turns (Screenshot 2) */
@@ -5121,7 +5097,135 @@
       font-weight: 470;
     }
 
-    /* Floating Liquid-Glass Turn Diff Hover Preview Card (anchored inside #mhh-orca-thread-inspector) */
+    /* Multi-Session Concurrency Switcher Bar (top of stage when >=1 background conversation is actively running or queued) */
+    .mhh-ti-concurrent-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 14px;
+      border-bottom: 1px solid var(--mhh-border);
+      background: color-mix(in srgb, var(--mhh-fg) 2.2%, transparent);
+      overflow-x: auto;
+      scrollbar-width: none;
+      flex-shrink: 0;
+    }
+    .mhh-ti-concurrent-bar::-webkit-scrollbar {
+      display: none;
+    }
+    .mhh-ti-concurrent-bar[hidden] {
+      display: none !important;
+    }
+    .mhh-ti-conc-label {
+      font: 600 10.5px/1 var(--mhh-font-mono);
+      color: var(--mhh-muted);
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding-right: 4px;
+      flex-shrink: 0;
+    }
+    .mhh-ti-conc-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 5.5px;
+      height: 24px;
+      max-width: 240px;
+      padding: 0 9px;
+      border-radius: 999px;
+      border: 1px solid var(--mhh-border);
+      background: transparent;
+      color: var(--mhh-muted);
+      font: 520 11.2px/1 var(--mhh-font-sans);
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+    }
+    .mhh-ti-conc-tab:hover {
+      color: var(--mhh-fg);
+      background: var(--mhh-hover);
+    }
+    .mhh-ti-conc-tab.is-current {
+      color: var(--mhh-fg);
+      background: color-mix(in srgb, var(--mhh-fg) 8%, transparent);
+      border-color: color-mix(in srgb, var(--mhh-fg) 22%, var(--mhh-border));
+      font-weight: 600;
+    }
+    .mhh-ti-conc-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .mhh-ti-conc-meta {
+      font: 560 9.8px/1 var(--mhh-font-mono);
+      opacity: 0.78;
+      flex-shrink: 0;
+    }
+
+    /* Inline Timeline Queued Follow-Up Turn Cards (rendered directly inside .mhh-ti-stream below liveHud) */
+    .mhh-ti-inline-queue {
+      max-width: 820px;
+      width: 100%;
+      margin: 6px auto 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex-shrink: 0;
+      box-sizing: border-box;
+    }
+    .mhh-ti-inline-queue[hidden] {
+      display: none !important;
+    }
+    .mhh-ti-iq-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 4px;
+      font: 560 11px/1.25 var(--mhh-font-sans);
+      color: var(--mhh-muted);
+    }
+    .mhh-ti-queued-card {
+      align-self: flex-end;
+      width: min(92%, 680px);
+      padding: 9px 12px;
+      border-radius: 13px;
+      border: 1px dashed color-mix(in srgb, var(--mhh-fg) 22%, var(--mhh-border));
+      background: color-mix(in srgb, var(--mhh-fg) 3.5%, transparent);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      box-sizing: border-box;
+    }
+    .mhh-ti-queued-card.is-failed {
+      border-color: rgba(239, 68, 68, 0.45);
+      background: rgba(239, 68, 68, 0.06);
+    }
+    .mhh-ti-qc-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .mhh-ti-qc-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font: 600 10.5px/1.2 var(--mhh-font-mono);
+      color: var(--mhh-muted);
+    }
+    .mhh-ti-qc-body {
+      font: 450 13px/1.48 var(--mhh-font-sans);
+      color: color-mix(in srgb, var(--mhh-fg) 90%, var(--mhh-muted));
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 120px;
+      overflow-y: auto;
+    }
+
+    /* Floating Turn Diff Hover Preview Card (anchored inside #mhh-orca-thread-inspector, 100% theme-adaptive) */
     #mhh-orca-turn-diff-hover-card {
       position: absolute;
       width: 286px;
@@ -5132,9 +5236,9 @@
       z-index: 90;
       padding: 8px;
       border-radius: 12px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(22, 26, 34, 0.94);
-      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-elevated-bg);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.34);
       backdrop-filter: blur(26px) saturate(165%);
       -webkit-backdrop-filter: blur(26px) saturate(165%);
       color: var(--mhh-fg);
@@ -5142,12 +5246,6 @@
       flex-direction: column;
       gap: 6px;
       box-sizing: border-box;
-    }
-    html[data-mhh-theme="light"] #mhh-orca-turn-diff-hover-card,
-    html.light #mhh-orca-turn-diff-hover-card {
-      background: rgba(252, 253, 255, 0.96);
-      border-color: rgba(15, 23, 42, 0.12);
-      box-shadow: 0 16px 38px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.06);
     }
     #mhh-orca-turn-diff-hover-card[hidden] {
       display: none !important;
@@ -5158,7 +5256,7 @@
       justify-content: space-between;
       gap: 8px;
       padding: 1px 3px 5px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+      border-bottom: 1px solid var(--mhh-border);
       font: 540 11px/1.25 var(--mhh-font-sans);
       color: color-mix(in srgb, var(--mhh-fg) 80%, var(--mhh-muted));
     }
@@ -5183,8 +5281,8 @@
       padding: 5px 10px;
       margin-bottom: 5px;
       border-radius: 9px;
-      border: 1px solid rgba(130, 160, 234, 0.24);
-      background: rgba(130, 160, 234, 0.08);
+      border: 1px solid var(--mhh-accent-border);
+      background: var(--mhh-accent-soft);
       font-size: 11.5px;
       color: var(--mhh-fg);
     }
@@ -5196,15 +5294,15 @@
       height: 22px;
       padding: 0 9px;
       border-radius: 6px;
-      border: 1px solid rgba(130, 160, 234, 0.36);
-      background: rgba(130, 160, 234, 0.16);
+      border: 1px solid var(--mhh-accent-border);
+      background: var(--mhh-subtle-bg);
       color: var(--mhh-fg);
       font: 500 11.2px/1 var(--mhh-font-sans);
       cursor: pointer;
       white-space: nowrap;
     }
     .mhh-pwc-go-btn:hover {
-      background: rgba(130, 160, 234, 0.26);
+      background: var(--mhh-accent-soft-hover);
     }
     .mhh-chk-svg {
       width: 13.5px;
@@ -5233,8 +5331,8 @@
       z-index: 48;
       pointer-events: none;
       border-radius: 14px;
-      border: 1.5px dashed rgba(99, 164, 255, 0.76);
-      background: rgba(37, 99, 235, 0.08);
+      border: 1.5px dashed var(--mhh-accent-ring);
+      background: var(--mhh-accent-soft);
       backdrop-filter: blur(3px);
       -webkit-backdrop-filter: blur(3px);
       display: flex;
@@ -5282,17 +5380,11 @@
     .mhh-stage-drop-pill {
       padding: 8px 16px;
       border-radius: 999px;
-      background: rgba(18, 24, 36, 0.92);
-      border: 1px solid rgba(136, 166, 240, 0.42);
-      color: #e6efff;
+      background: var(--mhh-elevated-bg);
+      border: 1px solid var(--mhh-accent-border);
+      color: var(--mhh-fg);
       font: 600 12px/1.3 var(--mhh-font-sans);
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
-    }
-    html.light .mhh-stage-drop-pill {
-      background: rgba(255, 255, 255, 0.95);
-      border-color: rgba(59, 130, 246, 0.38);
-      color: #1e3a8a;
-      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3);
     }
 
     /* Codex-Parity Enlarged Composer (Spacious Input Canvas + Rich Thumbnail Attachment Cards + Instant Copy & In-Page Lightbox Preview) */
@@ -5311,19 +5403,19 @@
       margin: 0 auto;
       border-radius: 14px;
       border: 1px solid var(--mhh-border);
-      background: var(--mhh-card-bg);
+      background: color-mix(in srgb, var(--mhh-card-bg) 96%, var(--mhh-fg) 4%);
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
       display: flex;
       flex-direction: column;
       transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1), background 130ms ease;
     }
     .mhh-ti-card:focus-within {
-      border-color: rgba(96, 152, 250, 0.52);
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18), 0 0 0 2px rgba(88, 144, 248, 0.12);
+      border-color: var(--mhh-accent-ring);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16), 0 0 0 2px color-mix(in srgb, var(--mhh-accent) 9%, transparent);
     }
     .mhh-ti-card.is-file-drop-over {
-      border-color: rgba(99, 164, 255, 0.94) !important;
-      background: rgba(59, 130, 246, 0.11) !important;
+      border-color: var(--mhh-accent) !important;
+      background: var(--mhh-accent-soft) !important;
     }
     /* Floating Top-of-Composer Context Strip: Worktree Selector + Local/Cloud Runtime Target (flat, borderless at rest) */
     .mhh-ti-card-top-strip {
@@ -5367,25 +5459,11 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .mhh-ti-top-pill.is-worktree-linked {
-      color: #93c5fd;
-      border-color: rgba(96, 165, 250, 0.32);
-      background: rgba(59, 130, 246, 0.095);
-    }
-    html[data-mhh-theme="light"] .mhh-ti-top-pill.is-worktree-linked,
-    html.light .mhh-ti-top-pill.is-worktree-linked {
-      color: #1d4ed8;
-      border-color: rgba(37, 99, 235, 0.28);
-      background: rgba(37, 99, 235, 0.07);
-    }
+    .mhh-ti-top-pill.is-worktree-linked,
     .mhh-ti-top-pill.is-cloud-mode {
-      color: #60a5fa;
-      border-color: rgba(96, 165, 250, 0.34);
-      background: rgba(59, 130, 246, 0.11);
-    }
-    html[data-mhh-theme="light"] .mhh-ti-top-pill.is-cloud-mode,
-    html.light .mhh-ti-top-pill.is-cloud-mode {
-      color: #2563eb;
+      color: var(--mhh-fg);
+      border: 1px solid var(--mhh-accent-border);
+      background: var(--mhh-accent-soft);
     }
     .mhh-ti-attachments {
       display: flex;
@@ -5406,15 +5484,15 @@
       padding: 4px 10px 4px 6px;
       border-radius: 11px;
       border: 1px solid var(--mhh-border);
-      background: rgba(128, 146, 180, 0.105);
+      background: var(--mhh-subtle-bg);
       font: 560 11.8px/1.25 var(--mhh-font-sans);
       max-width: 280px;
       cursor: pointer;
       transition: border-color 120ms ease, background 120ms ease, transform 100ms ease, box-shadow 120ms ease;
     }
     .mhh-ti-att-chip:hover {
-      border-color: rgba(99, 164, 255, 0.54);
-      background: rgba(99, 164, 255, 0.14);
+      border-color: var(--mhh-accent-border);
+      background: var(--mhh-hover);
       box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
     }
     .mhh-ti-att-chip.is-img {
@@ -5482,7 +5560,7 @@
       width: 32px;
       height: 32px;
       border-radius: 7.5px;
-      background: rgba(136, 166, 240, 0.12);
+      background: var(--mhh-hover);
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -5545,16 +5623,12 @@
       padding: 5px;
       border-radius: 11px;
       border: 1px solid var(--mhh-border);
-      background: rgba(24, 28, 37, 0.98);
-      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+      background: var(--mhh-elevated-bg);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);
       display: flex;
       flex-direction: column;
       gap: 2px;
       animation: mhhCrispPopIn 125ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    html.light .mhh-ti-plus-menu {
-      background: rgba(255, 255, 255, 0.98);
-      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
     }
     .mhh-ti-plus-menu[hidden] {
       display: none !important;
@@ -5631,13 +5705,8 @@
       transition: background 140ms ease, box-shadow 140ms ease;
     }
     .mhh-cmp-dot.is-lit {
-      background: #93c5fd;
-      box-shadow: 0 0 5px rgba(96, 165, 250, 0.65);
-    }
-    html[data-mhh-theme="light"] .mhh-cmp-dot.is-lit,
-    html.light .mhh-cmp-dot.is-lit {
-      background: #3b82f6;
-      box-shadow: 0 0 4px rgba(59, 130, 246, 0.45);
+      background: var(--mhh-accent);
+      box-shadow: 0 0 4px color-mix(in srgb, var(--mhh-accent) 46%, transparent);
     }
     .mhh-cmp-handoff-tag {
       display: inline-flex;
@@ -5667,9 +5736,9 @@
       width: 256px;
       padding: 8px 9px;
       border-radius: 13px;
-      border: 1px solid rgba(255, 255, 255, 0.115);
-      background: rgba(24, 27, 34, 0.97);
-      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.088);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-elevated-bg);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.42);
       backdrop-filter: blur(22px) saturate(165%);
       -webkit-backdrop-filter: blur(22px) saturate(165%);
       color: var(--mhh-fg);
@@ -5679,12 +5748,6 @@
       gap: 7px;
       box-sizing: border-box;
       animation: mhhCrispPopIn 125ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    html[data-mhh-theme="light"] #mhh-orca-model-effort-popover,
-    html.light #mhh-orca-model-effort-popover {
-      background: rgba(252, 253, 255, 0.98);
-      border-color: rgba(74, 96, 148, 0.19);
-      box-shadow: 0 16px 38px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.98);
     }
     #mhh-orca-model-effort-popover[hidden] {
       display: none !important;
@@ -5844,13 +5907,8 @@
       background: rgba(15, 23, 42, 0.055);
     }
     .mhh-mep-vendor-btn.is-active {
-      background: rgba(255, 255, 255, 0.125);
-      box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-    }
-    html[data-mhh-theme="light"] .mhh-mep-vendor-btn.is-active,
-    html.light .mhh-mep-vendor-btn.is-active {
-      background: rgba(69, 104, 230, 0.11);
-      box-shadow: 0 1px 2.5px rgba(15, 23, 42, 0.08);
+      background: var(--mhh-accent-soft);
+      box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.14);
     }
     .mhh-mep-models {
       display: flex;
@@ -5878,12 +5936,8 @@
       background: var(--mhh-hover);
     }
     .mhh-mep-model-row.is-active {
-      background: rgba(99, 164, 255, 0.13);
+      background: var(--mhh-accent-soft);
       font-weight: 620;
-    }
-    html[data-mhh-theme="light"] .mhh-mep-model-row.is-active,
-    html.light .mhh-mep-model-row.is-active {
-      background: rgba(59, 130, 246, 0.11);
     }
     .mhh-mep-model-dot {
       width: 5.5px;
@@ -5951,22 +6005,11 @@
       background: rgba(148, 163, 184, 0.4);
     }
     .mhh-mep-effort-btn.is-lit {
-      background: linear-gradient(90deg, #3b82f6 0%, #60a5fa 100%);
-      box-shadow: 0 0 8px rgba(96, 165, 250, 0.36);
-    }
-    html[data-mhh-theme="light"] .mhh-mep-effort-btn.is-lit,
-    html.light .mhh-mep-effort-btn.is-lit {
-      background: linear-gradient(90deg, #3b82f6 0%, #2563eb 100%);
-      box-shadow: 0 1px 5px rgba(37, 99, 235, 0.25);
+      background: color-mix(in srgb, var(--mhh-accent) 76%, transparent);
     }
     .mhh-mep-effort-btn.is-active {
-      background: linear-gradient(90deg, #60a5fa 0%, #93c5fd 100%);
-      box-shadow: 0 0 11px rgba(96, 165, 250, 0.62);
-    }
-    html[data-mhh-theme="light"] .mhh-mep-effort-btn.is-active,
-    html.light .mhh-mep-effort-btn.is-active {
-      background: linear-gradient(90deg, #2563eb 0%, #1d4ed8 100%);
-      box-shadow: 0 1px 7px rgba(29, 78, 216, 0.4);
+      background: var(--mhh-accent);
+      box-shadow: 0 0 8px color-mix(in srgb, var(--mhh-accent) 38%, transparent);
     }
     .mhh-ti-send-btn.is-streaming-stop {
       border: 1px solid rgba(248, 113, 113, 0.58) !important;
@@ -5983,10 +6026,9 @@
       display: none !important;
     }
     .mhh-ti-send-btn.is-queue-mode {
-      background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%) !important;
-      border-color: rgba(129, 140, 248, 0.55) !important;
-      color: #ffffff !important;
-      box-shadow: 0 2px 10px rgba(79, 70, 229, 0.34);
+      background: var(--mhh-accent) !important;
+      border-color: var(--mhh-accent-ring) !important;
+      color: var(--mhh-accent-fg) !important;
     }
     .mhh-vsb-search-btn {
       width: 24px;
@@ -6007,15 +6049,9 @@
       background: rgba(148, 163, 184, 0.12);
     }
     .mhh-vsb-search-btn.is-active {
-      color: #60a5fa;
-      background: rgba(59, 130, 246, 0.15);
-      border-color: rgba(96, 165, 250, 0.36);
-    }
-    html[data-mhh-theme="light"] .mhh-vsb-search-btn.is-active,
-    html.light .mhh-vsb-search-btn.is-active {
-      color: #1d4ed8;
-      background: rgba(37, 99, 235, 0.11);
-      border-color: rgba(37, 99, 235, 0.3);
+      color: var(--mhh-fg);
+      background: var(--mhh-accent-soft);
+      border-color: var(--mhh-accent-border);
     }
     .mhh-ut-queue-badge {
       display: inline-flex;
@@ -6024,16 +6060,10 @@
       padding: 1px 5px;
       border-radius: 999px;
       font: 600 10px/1.3 var(--mhh-font-sans);
-      color: #93c5fd;
-      background: rgba(59, 130, 246, 0.16);
-      border: 1px solid rgba(96, 165, 250, 0.3);
+      color: var(--mhh-fg);
+      background: var(--mhh-accent-soft);
+      border: 1px solid var(--mhh-accent-border);
       flex-shrink: 0;
-    }
-    html[data-mhh-theme="light"] .mhh-ut-queue-badge,
-    html.light .mhh-ut-queue-badge {
-      color: #1d4ed8;
-      background: rgba(37, 99, 235, 0.1);
-      border-color: rgba(37, 99, 235, 0.25);
     }
     /* In-Session Visual Parallel Demand Orchestrator Deck */
     .mhh-ti-demand-deck {
@@ -6043,17 +6073,11 @@
       margin-bottom: 8px;
       padding: 7px 10px;
       border-radius: 12px;
-      border: 1px solid rgba(136, 166, 240, 0.2);
-      background: rgba(19, 24, 34, 0.72);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-subtle-bg);
       backdrop-filter: blur(14px);
       -webkit-backdrop-filter: blur(14px);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 14px rgba(0, 0, 0, 0.18);
-    }
-    html[data-mhh-theme="light"] .mhh-ti-demand-deck,
-    html.light .mhh-ti-demand-deck {
-      background: rgba(248, 250, 255, 0.88);
-      border-color: rgba(84, 108, 162, 0.2);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 4px 14px rgba(37, 63, 118, 0.08);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
     }
     .mhh-ti-demand-deck[hidden] {
       display: none !important;
@@ -6081,25 +6105,14 @@
       gap: 7px;
       padding: 4.5px 7px;
       border-radius: 8px;
-      background: rgba(255, 255, 255, 0.035);
-      border: 1px solid rgba(255, 255, 255, 0.06);
+      background: color-mix(in srgb, var(--mhh-fg) 3.5%, transparent);
+      border: 1px solid var(--mhh-border);
       min-width: 0;
-    }
-    html[data-mhh-theme="light"] .mhh-tdo-queue-item,
-    html.light .mhh-tdo-queue-item,
-    html[data-mhh-theme="light"] .mhh-tdo-subagent-item,
-    html.light .mhh-tdo-subagent-item {
-      background: rgba(37, 99, 235, 0.04);
-      border-color: rgba(84, 108, 162, 0.13);
     }
     .mhh-tdo-idx {
       font: 650 10.2px/1.2 var(--mhh-font-mono);
-      color: #60a5fa;
+      color: var(--mhh-accent);
       flex-shrink: 0;
-    }
-    html[data-mhh-theme="light"] .mhh-tdo-idx,
-    html.light .mhh-tdo-idx {
-      color: #2563eb;
     }
     .mhh-tdo-text {
       flex: 1 1 auto;
@@ -6115,7 +6128,7 @@
       border-radius: 5px;
       font: 580 10px/1.3 var(--mhh-font-sans);
       color: var(--mhh-muted);
-      background: rgba(148, 163, 184, 0.12);
+      background: var(--mhh-hover);
       flex-shrink: 0;
     }
     .mhh-tdo-pill.is-error {
@@ -6131,27 +6144,21 @@
     .mhh-tdo-btn {
       padding: 2px 6px;
       border-radius: 6px;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--mhh-border);
+      background: color-mix(in srgb, var(--mhh-fg) 4%, transparent);
       color: var(--mhh-fg);
       font: 560 10.3px/1.3 var(--mhh-font-sans);
       cursor: pointer;
       transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
     }
     .mhh-tdo-btn:hover {
-      background: rgba(59, 130, 246, 0.18);
-      border-color: rgba(96, 165, 250, 0.44);
+      background: var(--mhh-accent-soft-hover);
+      border-color: var(--mhh-accent-border);
     }
     .mhh-tdo-btn.is-accent {
-      color: #93c5fd;
-      border-color: rgba(96, 165, 250, 0.34);
-      background: rgba(59, 130, 246, 0.13);
-    }
-    html[data-mhh-theme="light"] .mhh-tdo-btn.is-accent,
-    html.light .mhh-tdo-btn.is-accent {
-      color: #1d4ed8;
-      background: rgba(37, 99, 235, 0.09);
-      border-color: rgba(37, 99, 235, 0.28);
+      color: var(--mhh-fg);
+      border-color: var(--mhh-accent-border);
+      background: var(--mhh-accent-soft);
     }
     .mhh-ti-turn-error {
       margin-top: 6px;
@@ -6178,8 +6185,8 @@
       height: 26px;
       padding: 0;
       border-radius: 8px;
-      border: 1px solid rgba(136, 166, 240, 0.26);
-      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid var(--mhh-accent-border);
+      background: var(--mhh-accent-soft);
       color: var(--mhh-fg);
       display: inline-flex;
       align-items: center;
@@ -6190,16 +6197,16 @@
     }
     .mhh-mep-continue-btn:hover,
     .mhh-native-pop-relay-btn:hover {
-      background: rgba(59, 130, 246, 0.24);
-      border-color: rgba(99, 164, 255, 0.56);
+      background: var(--mhh-accent-soft-hover);
+      border-color: var(--mhh-accent-ring);
       transform: translateY(-0.5px);
     }
     .mhh-mep-continue-btn.is-cross-vendor,
     .mhh-native-pop-relay-btn.is-cross-vendor {
       color: #6ee7b7;
       border-color: rgba(52, 211, 153, 0.52);
-      background: linear-gradient(135deg, rgba(59, 130, 246, 0.22), rgba(16, 185, 129, 0.22));
-      box-shadow: 0 0 10px rgba(52, 211, 153, 0.25);
+      background: rgba(16, 185, 129, 0.18);
+      box-shadow: 0 0 10px rgba(52, 211, 153, 0.22);
     }
     html[data-mhh-theme="light"] .mhh-mep-continue-btn.is-cross-vendor,
     html[data-mhh-theme="light"] .mhh-native-pop-relay-btn.is-cross-vendor,
@@ -6213,8 +6220,8 @@
       margin: 2px 4px 6px;
       padding: 6px 8px;
       border-radius: 8px;
-      border: 1px solid rgba(99, 164, 255, 0.28);
-      background: linear-gradient(90deg, rgba(59, 130, 246, 0.12), rgba(16, 185, 129, 0.06));
+      border: 1px solid var(--mhh-accent-border);
+      background: var(--mhh-subtle-bg);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -6225,8 +6232,8 @@
       height: 20px;
       padding: 0 7px;
       border-radius: 5px;
-      border: 1px solid rgba(99, 164, 255, 0.45);
-      background: rgba(59, 130, 246, 0.2);
+      border: 1px solid var(--mhh-accent-border);
+      background: var(--mhh-accent-soft);
       color: var(--mhh-fg);
       font: 600 10.2px/1 var(--mhh-font-sans);
       cursor: pointer;
@@ -6234,7 +6241,7 @@
       flex-shrink: 0;
     }
     .mhh-eco-consent-btn:hover {
-      background: rgba(59, 130, 246, 0.32);
+      background: var(--mhh-accent-soft-hover);
     }
     .mhh-ti-textarea {
       width: 100%;
@@ -6292,11 +6299,8 @@
       color: #b45309;
     }
     .mhh-ti-quiet-btn.is-cloud-mode {
-      color: #60a5fa;
-      opacity: 0.94;
-    }
-    html.light .mhh-ti-quiet-btn.is-cloud-mode {
-      color: #2563eb;
+      color: var(--mhh-fg);
+      opacity: 0.96;
     }
     .mhh-ti-tools-right {
       display: inline-flex;
@@ -6397,16 +6401,10 @@
       border-color: rgba(74, 96, 148, 0.13);
     }
     .mhh-ti-quiet-btn.is-active {
-      color: #8ab8ff;
+      color: var(--mhh-fg);
       opacity: 1;
-      background: rgba(59, 130, 246, 0.13);
-      border-color: rgba(96, 165, 250, 0.34);
-    }
-    html[data-mhh-theme="light"] .mhh-ti-quiet-btn.is-active,
-    html.light .mhh-ti-quiet-btn.is-active {
-      color: #1d4ed8;
-      background: rgba(37, 99, 235, 0.09);
-      border-color: rgba(37, 99, 235, 0.28);
+      background: var(--mhh-accent-soft);
+      border-color: var(--mhh-accent-border);
     }
     .mhh-ud-onion-stage {
       position: relative;
@@ -6452,9 +6450,9 @@
       height: 30px;
       padding: 0;
       border-radius: 50%;
-      border: 1px solid rgba(69, 104, 230, 0.55);
-      background: linear-gradient(135deg, #3b66e4, #2f7ef2);
-      color: #ffffff;
+      border: 1px solid var(--mhh-accent-border);
+      background: var(--mhh-accent);
+      color: var(--mhh-accent-fg);
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -6464,14 +6462,6 @@
     }
     .mhh-ti-send-btn:active {
       transform: scale(0.93);
-    }
-    .mhh-ti-send-btn[data-vendor="codex"] {
-      border-color: rgba(16, 163, 127, 0.6);
-      background: linear-gradient(135deg, #0f8a6b, #10a37f);
-    }
-    .mhh-ti-send-btn[data-vendor="claude"] {
-      border-color: rgba(217, 119, 87, 0.62);
-      background: linear-gradient(135deg, #c66445, #d97757);
     }
     .mhh-ti-send-btn:hover {
       filter: brightness(1.07);
@@ -6486,10 +6476,7 @@
       padding: 0 12px 0 0;
       height: 27px;
       border-top: 1px solid var(--mhh-border);
-      background: rgba(18, 22, 30, 0.55);
-    }
-    html.light .mhh-ti-frame-rail {
-      background: rgba(235, 241, 252, 0.72);
+      background: var(--mhh-rail-bg);
     }
     .mhh-ti-vendor-tabs {
       display: inline-flex;
@@ -6523,18 +6510,8 @@
     .mhh-ti-vendor-tab.is-active {
       color: var(--mhh-fg);
       font-weight: 630;
-      background: rgba(25, 30, 39, 0.96);
-      box-shadow: inset 0 1.5px 0 #5c9dff;
-    }
-    html.light .mhh-ti-vendor-tab.is-active {
-      background: rgba(255, 255, 255, 0.96);
-      box-shadow: inset 0 1.5px 0 #3b66e4;
-    }
-    .mhh-ti-vendor-tab[data-target-harness="codex"].is-active {
-      box-shadow: inset 0 1.5px 0 #10a37f;
-    }
-    .mhh-ti-vendor-tab[data-target-harness="claude"].is-active {
-      box-shadow: inset 0 1.5px 0 #d97757;
+      background: var(--mhh-card-bg);
+      box-shadow: inset 0 1.5px 0 var(--mhh-accent);
     }
     .mhh-ti-rail-hint {
       display: block;
@@ -6558,8 +6535,8 @@
       padding: 5px;
       border-radius: 11px;
       border: 1px solid var(--mhh-border);
-      background: rgba(24, 28, 37, 0.97);
-      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.42);
+      background: var(--mhh-elevated-bg);
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.36);
       backdrop-filter: blur(18px);
       animation: mhhCrispPopIn 125ms cubic-bezier(0.22, 1, 0.36, 1);
     }
@@ -6579,7 +6556,7 @@
     }
     .mhh-ti-mention-item:hover,
     .mhh-ti-mention-item.is-active {
-      background: rgba(99, 164, 255, 0.16);
+      background: var(--mhh-accent-soft);
     }
     .mhh-ti-mention-path {
       margin-left: auto;
@@ -6591,15 +6568,11 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    html.light .mhh-ti-mention-pop {
-      background: rgba(252, 253, 255, 0.97);
-      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
-    }
     .mhh-ti-mention-pop[hidden] {
       display: none !important;
     }
 
-    /* Symbiotic Liquid Glass & Native Orca Styling */
+    /* Symbiotic Theme-Adaptive Modal & Lightbox Surface */
     #mhh-orca-top-modal-root {
       position: fixed;
       inset: 0;
@@ -6608,7 +6581,7 @@
       align-items: center;
       justify-content: center;
       padding: 24px;
-      background: rgba(14, 20, 32, 0.42);
+      background: rgba(0, 0, 0, 0.48);
       backdrop-filter: blur(12px) saturate(145%);
       -webkit-backdrop-filter: blur(12px) saturate(145%);
     }
@@ -6622,10 +6595,10 @@
       flex-direction: column;
       border-radius: 16px;
       overflow: hidden;
-      background: rgba(255, 255, 255, 0.96);
-      color: #1b263b;
-      border: 1px solid rgba(69, 104, 230, 0.24);
-      box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      background: var(--mhh-elevated-bg);
+      color: var(--mhh-fg);
+      border: 1px solid var(--mhh-border);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
       font-family: var(--mhh-font-sans);
       animation: mhhCrispPopIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
@@ -6639,11 +6612,7 @@
       padding: 10px 0;
       border-radius: 10px;
       border: 1px solid var(--mhh-border);
-      background: rgba(11, 14, 22, 0.68);
-    }
-    html[data-mhh-theme="light"] .mhh-lb-code-box,
-    html.light .mhh-lb-code-box {
-      background: rgba(248, 250, 255, 0.96);
+      background: var(--mhh-code-bg);
     }
     .mhh-lb-filmstrip {
       display: flex;
@@ -6660,7 +6629,7 @@
       padding: 0 9px;
       border-radius: 8px;
       border: 1px solid var(--mhh-border);
-      background: rgba(148, 163, 184, 0.08);
+      background: var(--mhh-subtle-bg);
       color: inherit;
       font: 540 11.2px/1 var(--mhh-font-sans);
       cursor: pointer;
@@ -6668,8 +6637,8 @@
       flex-shrink: 0;
     }
     .mhh-lb-film-item.is-active {
-      border-color: rgba(96, 165, 250, 0.68);
-      background: rgba(59, 130, 246, 0.18);
+      border-color: var(--mhh-accent-border);
+      background: var(--mhh-accent-soft);
       font-weight: 630;
     }
     .mhh-top-img-stage.is-zoomed {
@@ -6685,19 +6654,13 @@
     .mhh-top-img-stage:not(.is-zoomed) img {
       cursor: zoom-in;
     }
-    html.dark .mhh-top-sheet {
-      background: rgba(24, 28, 37, 0.95);
-      color: #e6ebf3;
-      border-color: rgba(136, 166, 240, 0.26);
-      box-shadow: 0 28px 72px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    }
     .mhh-top-hdr {
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
       gap: 12px;
       padding: 15px 18px 12px;
-      border-bottom: 1px solid rgba(128, 146, 180, 0.18);
+      border-bottom: 1px solid var(--mhh-border);
     }
     .mhh-top-title {
       margin: 0;
@@ -6715,7 +6678,7 @@
       height: 24px;
       padding: 0 8px;
       border-radius: 6px;
-      border: 1px solid rgba(128, 146, 180, 0.28);
+      border: 1px solid var(--mhh-border);
       background: transparent;
       color: inherit;
       font-size: 11px;
@@ -6734,31 +6697,31 @@
       justify-content: flex-end;
       gap: 8px;
       padding: 11px 18px 14px;
-      border-top: 1px solid rgba(128, 146, 180, 0.18);
+      border-top: 1px solid var(--mhh-border);
     }
     .mhh-top-btn {
       height: 30px;
       padding: 0 13px;
       border-radius: 8px;
-      border: 1px solid rgba(128, 146, 180, 0.3);
-      background: rgba(128, 146, 180, 0.1);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-subtle-bg);
       color: inherit;
       font-size: 12px;
       font-weight: 550;
       cursor: pointer;
     }
     .mhh-top-btn.primary {
-      background: linear-gradient(135deg, #4568e6, #2d84f4);
-      border-color: rgba(69, 104, 230, 0.8);
-      color: #ffffff;
+      background: var(--mhh-accent);
+      border-color: var(--mhh-accent-border);
+      color: var(--mhh-accent-fg);
     }
     .mhh-top-btn.ghost {
       background: transparent;
     }
     .mhh-top-input, .mhh-top-select, .mhh-top-textarea {
       border-radius: 8px;
-      border: 1px solid rgba(128, 146, 180, 0.32);
-      background: rgba(128, 146, 180, 0.08);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-code-bg);
       color: inherit;
       font: 12.5px/1.45 var(--mhh-font-sans);
       padding: 7px 10px;
@@ -6774,8 +6737,8 @@
       margin: 0;
       padding: 10px 12px;
       border-radius: 9px;
-      background: rgba(128, 146, 180, 0.09);
-      border: 1px solid rgba(128, 146, 180, 0.18);
+      background: var(--mhh-code-bg);
+      border: 1px solid var(--mhh-border);
       font: 11.5px/1.5 var(--mhh-font-mono);
       white-space: pre-wrap;
       word-break: break-word;
@@ -6797,16 +6760,16 @@
       width: 100%;
       padding: 8px 11px;
       border-radius: 9px;
-      border: 1px solid rgba(128, 146, 180, 0.22);
-      background: rgba(128, 146, 180, 0.06);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-subtle-bg);
       color: inherit;
       text-align: left;
       font-size: 12.5px;
       cursor: pointer;
     }
     .mhh-top-row-btn:hover {
-      border-color: rgba(69, 104, 230, 0.5);
-      background: rgba(69, 104, 230, 0.1);
+      border-color: var(--mhh-accent-border);
+      background: var(--mhh-accent-soft);
     }
     .mhh-top-row-left {
       display: inline-flex;
@@ -6842,21 +6805,21 @@
       padding: 3px 9px;
       border-radius: 999px;
       font-size: 11px;
-      background: rgba(69, 104, 230, 0.1);
-      border: 1px solid rgba(69, 104, 230, 0.22);
+      background: var(--mhh-subtle-bg);
+      border: 1px solid var(--mhh-border);
     }
     .mhh-mm-card {
       padding: 8px 11px;
       border-radius: 9px;
-      border: 1px solid rgba(128, 146, 180, 0.18);
-      background: rgba(128, 146, 180, 0.055);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-subtle-bg);
       display: flex;
       flex-direction: column;
       gap: 4px;
     }
     .mhh-mm-card.is-pinned {
-      border-color: rgba(69, 104, 230, 0.38);
-      background: rgba(69, 104, 230, 0.085);
+      border-color: var(--mhh-accent-border);
+      background: var(--mhh-accent-soft);
     }
     .mhh-mm-card-top {
       display: flex;
@@ -6881,7 +6844,7 @@
       font-weight: 650;
       padding: 2px 6.5px;
       border-radius: 4.5px;
-      background: rgba(69, 104, 230, 0.16);
+      background: var(--mhh-accent-soft);
     }
     .mhh-mm-tag.kind-requirement {
       background: rgba(245, 158, 11, 0.16);
@@ -6904,8 +6867,8 @@
       gap: 6px;
       padding: 7px 9px;
       border-radius: 9px;
-      border: 1px solid rgba(148, 163, 184, 0.15);
-      background: rgba(148, 163, 184, 0.045);
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-subtle-bg);
     }
     .mhh-mm-file-pill {
       display: inline-flex;
@@ -6914,19 +6877,16 @@
       height: 23px;
       padding: 0 8px;
       border-radius: 6px;
-      border: 1px solid rgba(148, 163, 184, 0.2);
-      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid var(--mhh-border);
+      background: color-mix(in srgb, var(--mhh-fg) 3.5%, transparent);
       color: var(--mhh-fg);
       font: 550 11px/1 var(--mhh-font-sans);
       cursor: pointer;
       transition: border-color 110ms ease, background 110ms ease;
     }
-    html.light .mhh-mm-file-pill {
-      background: rgba(255, 255, 255, 0.88);
-    }
     .mhh-mm-file-pill:hover {
-      border-color: rgba(96, 165, 250, 0.46);
-      background: rgba(59, 130, 246, 0.11);
+      border-color: var(--mhh-accent-border);
+      background: var(--mhh-accent-soft);
     }
     .mhh-mm-file-sub {
       font-size: 9.8px;
@@ -6949,9 +6909,9 @@
       padding: 8px 13px;
       border-radius: 10px;
       font: 550 12px/1.35 var(--mhh-font-sans);
-      background: rgba(25, 32, 48, 0.9);
-      color: #f4f7ff;
-      border: 1px solid rgba(136, 166, 240, 0.3);
+      background: var(--mhh-elevated-bg);
+      color: var(--mhh-fg);
+      border: 1px solid var(--mhh-border);
       box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
       backdrop-filter: blur(12px);
     }
@@ -8111,7 +8071,7 @@
   let activeComposerTermBtn = null;
 
   function buildQuietMonoTerminalSvg() {
-    return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2.5 11.5 6.5 7.5 2.5 3.5"/><line x1="8.2" y1="12" x2="13.5" y2="12"/></svg>`;
+    return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.5" width="12.5" height="11" rx="2.1"/><polyline points="4.6 10.1 7.0 8.0 4.6 5.9"/><line x1="8.3" y1="10.2" x2="11.3" y2="10.2"/></svg>`;
   }
 
   function syncRightTerminalDockHeader() {
@@ -9773,9 +9733,11 @@
     if (!nativeBtn.parentElement.querySelector(".mhh-native-term-toggle")) {
       const natTermBtn = document.createElement("button");
       natTermBtn.type = "button";
-      natTermBtn.className = `mhh-ti-quiet-btn mhh-native-term-toggle${rightTermExpanded ? " is-active" : ""}`;
-      natTermBtn.innerHTML = `${buildQuietMonoTerminalSvg()}<span>${L("\u7ec8\u7aef", "Terminal")}</span>`;
-      natTermBtn.title = L("\u5c55\u5f00/\u6536\u8d77\u5e95\u90e8\u7cfb\u7edf CLI \u7ec8\u7aef (Ctrl+`)", "Toggle Bottom System CLI Terminal (Ctrl+`)");
+      natTermBtn.className = `mhh-ti-quiet-btn is-icon-only mhh-native-term-toggle${rightTermExpanded ? " is-active" : ""}`;
+      natTermBtn.innerHTML = buildQuietMonoTerminalSvg();
+      const natTermTip = L("\u5c55\u5f00/\u6536\u8d77\u5e95\u90e8\u7cfb\u7edf CLI \u7ec8\u7aef (Ctrl+`)", "Toggle Bottom System CLI Terminal (Ctrl+`)");
+      natTermBtn.title = natTermTip;
+      natTermBtn.setAttribute("aria-label", natTermTip);
       natTermBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         setRightDockedTerminalOpen(!rightTermExpanded);
@@ -10307,7 +10269,7 @@
     return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.1l1.45 4.05L13.5 7.6l-4.05 1.45L8 13.1 6.55 9.05 2.5 7.6l4.05-1.45z"/></svg>`;
   }
 
-  // Dynamic Shattered Liquid-Crystal Stream Memory Icon (16 fine razor crystal slivers & micro-flakes flowing in a Cherenkov current)
+  // Dynamic Shattered Liquid-Crystal Stream Memory Icon (16 fine razor slivers: White-Grey Halo in Dark Theme, Obsidian Black in Light Theme)
   let memoryPrismUidSeq = 0;
   function build3dRotatingMemoryPrismSvg() {
     const uid = ++memoryPrismUidSeq;
@@ -10315,43 +10277,43 @@
       `<svg class="mhh-memory-prism-3d" viewBox="0 0 24 24" fill="none" aria-hidden="true">` +
       `<defs>` +
       `<linearGradient id="mhhTessFlow_${uid}" x1="2" y1="20" x2="22" y2="3" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.72"/>` +
-      `<stop offset="50%" stop-color="#38bdf8" stop-opacity="0.92"/>` +
-      `<stop offset="100%" stop-color="#a78bfa" stop-opacity="0.76"/>` +
+      `<stop offset="0%" style="stop-color:var(--mhh-tess-flow-0, #f8fafc)" stop-opacity="0.72"/>` +
+      `<stop offset="50%" style="stop-color:var(--mhh-tess-flow-1, #cbd5e1)" stop-opacity="0.92"/>` +
+      `<stop offset="100%" style="stop-color:var(--mhh-tess-flow-2, #94a3b8)" stop-opacity="0.76"/>` +
       `</linearGradient>` +
       `<linearGradient id="mhhTessA_${uid}" x1="5" y1="4" x2="12" y2="12" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#f0f9ff"/><stop offset="48%" stop-color="#67e8f9"/><stop offset="100%" stop-color="#0284c7"/>` +
+      `<stop offset="0%" style="stop-color:var(--mhh-tess-a0, #ffffff)"/><stop offset="48%" style="stop-color:var(--mhh-tess-a1, #e2e8f0)"/><stop offset="100%" style="stop-color:var(--mhh-tess-a2, #94a3b8)"/>` +
       `</linearGradient>` +
       `<linearGradient id="mhhTessB_${uid}" x1="12" y1="2" x2="21" y2="11" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#ffffff"/><stop offset="45%" stop-color="#7dd3fc"/><stop offset="100%" stop-color="#6366f1"/>` +
+      `<stop offset="0%" style="stop-color:var(--mhh-tess-b0, #ffffff)"/><stop offset="45%" style="stop-color:var(--mhh-tess-b1, #cbd5e1)"/><stop offset="100%" style="stop-color:var(--mhh-tess-b2, #64748b)"/>` +
       `</linearGradient>` +
       `<linearGradient id="mhhTessC_${uid}" x1="3" y1="13" x2="18" y2="21" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#99f6e4"/><stop offset="50%" stop-color="#22d3ee"/><stop offset="100%" stop-color="#8b5cf6"/>` +
+      `<stop offset="0%" style="stop-color:var(--mhh-tess-c0, #f1f5f9)"/><stop offset="50%" style="stop-color:var(--mhh-tess-c1, #cbd5e1)"/><stop offset="100%" style="stop-color:var(--mhh-tess-c2, #71717a)"/>` +
       `</linearGradient>` +
       `</defs>` +
       `<path class="mhh-tess-flow-line" d="M2.2 19.4C7.2 18.2 8.4 7.2 12.8 11.6C16.4 15.2 17.8 6.2 21.8 3.4" stroke="url(#mhhTessFlow_${uid})" stroke-width="0.68" stroke-linecap="round"/>` +
       `<path class="mhh-tess-flow-line-alt" d="M3.6 8.4C8.8 5.8 14.6 18.2 20.4 14.6" stroke="url(#mhhTessFlow_${uid})" stroke-width="0.5" stroke-linecap="round"/>` +
       `<g class="mhh-tess-vortex">` +
-      `<polygon class="mhh-tess-s1" points="6.4,8.2 10.7,6.2 8.7,8.9" fill="url(#mhhTessA_${uid})" stroke="#e0f2fe" stroke-width="0.22" stroke-linejoin="round"/>` +
-      `<polygon class="mhh-tess-s2" points="13.8,6.5 17.6,9.4 14.5,9.3" fill="url(#mhhTessB_${uid})" stroke="#e0f2fe" stroke-width="0.22" stroke-linejoin="round"/>` +
-      `<polygon class="mhh-tess-s3" points="15.3,12.7 17.3,16.7 14.1,14.5" fill="url(#mhhTessC_${uid})" stroke="#c7d2fe" stroke-width="0.22" stroke-linejoin="round"/>` +
-      `<polygon class="mhh-tess-s4" points="6.5,13.8 10.0,15.6 7.3,17.2" fill="url(#mhhTessA_${uid})" stroke="#a5f3fc" stroke-width="0.22" stroke-linejoin="round"/>` +
-      `<polygon class="mhh-tess-s5" points="10.6,11.1 13.5,10.1 12.0,12.4" fill="#f0f9ff"/>` +
+      `<polygon class="mhh-tess-s1" points="6.4,8.2 10.7,6.2 8.7,8.9" fill="url(#mhhTessA_${uid})" style="stroke:var(--mhh-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s2" points="13.8,6.5 17.6,9.4 14.5,9.3" fill="url(#mhhTessB_${uid})" style="stroke:var(--mhh-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s3" points="15.3,12.7 17.3,16.7 14.1,14.5" fill="url(#mhhTessC_${uid})" style="stroke:var(--mhh-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s4" points="6.5,13.8 10.0,15.6 7.3,17.2" fill="url(#mhhTessA_${uid})" style="stroke:var(--mhh-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s5" points="10.6,11.1 13.5,10.1 12.0,12.4" style="fill:var(--mhh-tess-f1, #ffffff)"/>` +
       `</g>` +
       `<g class="mhh-tess-plume">` +
-      `<polygon class="mhh-tess-s6" points="16.8,2.8 21.3,1.5 18.4,5.1" fill="url(#mhhTessB_${uid})" stroke="#ffffff" stroke-width="0.2" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s6" points="16.8,2.8 21.3,1.5 18.4,5.1" fill="url(#mhhTessB_${uid})" style="stroke:var(--mhh-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.2" stroke-linejoin="round"/>` +
       `<polygon class="mhh-tess-s7" points="19.2,6.8 22.7,5.8 20.6,8.7" fill="url(#mhhTessA_${uid})"/>` +
-      `<polygon class="mhh-tess-s8" points="10.1,1.5 13.5,2.8 11.0,4.1" fill="#bae6fd"/>` +
-      `<polygon class="mhh-tess-s9" points="2.7,18.9 7.0,17.2 4.8,20.7" fill="url(#mhhTessC_${uid})" stroke="#a5f3fc" stroke-width="0.2" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s8" points="10.1,1.5 13.5,2.8 11.0,4.1" style="fill:var(--mhh-tess-f2, #e2e8f0)"/>` +
+      `<polygon class="mhh-tess-s9" points="2.7,18.9 7.0,17.2 4.8,20.7" fill="url(#mhhTessC_${uid})" style="stroke:var(--mhh-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.2" stroke-linejoin="round"/>` +
       `<polygon class="mhh-tess-s10" points="1.5,14.2 5.0,13.2 3.3,15.9" fill="url(#mhhTessC_${uid})"/>` +
       `</g>` +
       `<g class="mhh-tess-splinters">` +
-      `<polygon class="mhh-tess-m1" points="21.3,3.7 23.3,4.3 21.9,5.7" fill="#ffffff"/>` +
-      `<polygon class="mhh-tess-m2" points="3.1,4.8 5.4,4.0 4.3,6.1" fill="#67e8f9"/>` +
-      `<polygon class="mhh-tess-m3" points="1.3,9.6 3.6,8.8 2.5,10.9" fill="#a5f3fc"/>` +
-      `<polygon class="mhh-tess-m4" points="16.2,18.6 18.6,19.4 16.9,21.0" fill="#c4b5fd"/>` +
-      `<polygon class="mhh-tess-m5" points="10.3,20.2 12.7,21.1 11.1,22.5" fill="#5eead4"/>` +
-      `<polygon class="mhh-tess-m6" points="20.1,11.8 22.3,12.6 20.7,14.0" fill="#a78bfa"/>` +
+      `<polygon class="mhh-tess-m1" points="21.3,3.7 23.3,4.3 21.9,5.7" style="fill:var(--mhh-tess-f1, #ffffff)"/>` +
+      `<polygon class="mhh-tess-m2" points="3.1,4.8 5.4,4.0 4.3,6.1" style="fill:var(--mhh-tess-f2, #e2e8f0)"/>` +
+      `<polygon class="mhh-tess-m3" points="1.3,9.6 3.6,8.8 2.5,10.9" style="fill:var(--mhh-tess-f3, #cbd5e1)"/>` +
+      `<polygon class="mhh-tess-m4" points="16.2,18.6 18.6,19.4 16.9,21.0" style="fill:var(--mhh-tess-f4, #a1a1aa)"/>` +
+      `<polygon class="mhh-tess-m5" points="10.3,20.2 12.7,21.1 11.1,22.5" style="fill:var(--mhh-tess-f3, #cbd5e1)"/>` +
+      `<polygon class="mhh-tess-m6" points="20.1,11.8 22.3,12.6 20.7,14.0" style="fill:var(--mhh-tess-f4, #a1a1aa)"/>` +
       `</g>` +
       `</svg>`
     );
@@ -11570,7 +11532,47 @@
       }
     });
 
+    let hoverPrefetchTimer = 0;
+    row.addEventListener("pointerenter", () => {
+      if (sessionPayloadCache.has(sessKey)) return;
+      if (hoverPrefetchTimer) window.clearTimeout(hoverPrefetchTimer);
+      hoverPrefetchTimer = window.setTimeout(() => {
+        hoverPrefetchTimer = 0;
+        if (disposed || sessionPayloadCache.has(sessKey)) return;
+        void invokeGatewayRpc(
+          "hub.sidebarMessage",
+          {
+            type: "openSession",
+            silentTail: true,
+            prefetchOnly: true,
+            harness: s.harness,
+            sessionId: s.id,
+            title: s.title || "",
+            filePath: s.filePath || "",
+            projectPath: s.projectPath || fallbackProjPath || "",
+          },
+          "sidebar",
+          { silent: true }
+        ).then((r) => {
+          if (r?.domAction?.kind === "openConversationInOrca" && Array.isArray(r.domAction.turns)) {
+            if (!sessionPayloadCache.has(sessKey)) {
+              sessionPayloadCache.set(sessKey, r.domAction);
+            }
+          }
+        });
+      }, 90);
+    });
+    row.addEventListener("pointerleave", () => {
+      if (hoverPrefetchTimer) {
+        window.clearTimeout(hoverPrefetchTimer);
+        hoverPrefetchTimer = 0;
+      }
+    });
     row.addEventListener("click", () => {
+      if (hoverPrefetchTimer) {
+        window.clearTimeout(hoverPrefetchTimer);
+        hoverPrefetchTimer = 0;
+      }
       openSessionInStageByRecord(s, fallbackProjPath);
     });
     row.addEventListener("contextmenu", (ev) => openConversationContextMenu(ev, s, fallbackProjPath));
@@ -17492,6 +17494,8 @@
     const turnKey = computeTurnIdentityKey(t, opts.turnIndex || 0);
     wrap.dataset.turnSig = computeTurnRenderSignature(t);
     wrap.dataset.turnKey = turnKey;
+    if (t._streamReqId) wrap.dataset.streamReqId = t._streamReqId;
+    if (t._streamUserReqId) wrap.dataset.streamUserReqId = t._streamUserReqId;
     wrap.dataset.turnLiveFrontier = isLiveFrontier ? "1" : "0";
     const turnHarness = t.harness || act.harness || "antigravity";
     if (t.role !== "user") {
@@ -18565,11 +18569,14 @@
     const requestId = `insp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
     if (!Array.isArray(act.turns)) act.turns = [];
+    const pinnedGatewayOrigin = ORIGIN;
+    const pinnedGatewayToken = TOKEN;
     const userTurnObj = {
       role: "user",
       body: visibleUserBody,
       ...(Array.isArray(attachedItems) && attachedItems.length > 0 ? { attachments: attachedItems } : {}),
       timestamp: new Date().toISOString(),
+      _streamUserReqId: requestId,
     };
     const assistantTurnObj = {
       role: "assistant",
@@ -18583,6 +18590,7 @@
       errorText: "",
       isThinkingOnly: true,
       timestamp: new Date().toISOString(),
+      _streamReqId: requestId,
     };
     act.turns.push(userTurnObj, assistantTurnObj);
     sessionPayloadCache.set(sessKey, act);
@@ -18796,6 +18804,7 @@
     };
     locallyAbortedSessionUntilByKey.delete(sessKey);
     activeInspectorStreamsBySessionKey.set(sessKey, streamRecord);
+    activeDemandOrchestratorRefresh?.();
     renderUnifiedSidebarTree();
 
     try {
@@ -18818,7 +18827,8 @@
           fastMode: curFast,
           permissionMode: composerPermissionMode,
         },
-        "sidebar"
+        "sidebar",
+        { pinnedOrigin: pinnedGatewayOrigin, pinnedToken: pinnedGatewayToken }
       );
       const startedMsg = Array.isArray(res?.messages)
         ? res.messages.find((m) => m && m.type === "inspectorTurnStarted")
@@ -18867,7 +18877,7 @@
               "hub.sidebarMessage",
               { type: "pollInspectorTurn", requestId },
               "sidebar",
-              { silent: true }
+              { silent: true, pinnedOrigin: pinnedGatewayOrigin, pinnedToken: pinnedGatewayToken }
             );
             if (!pRes) {
               pollErrStreak += 1;
@@ -19011,6 +19021,13 @@
     hdrActions.append(nativeWorkspaceBtn, rightSbBtn, closeBtn);
     hdr.append(titleWrap, hdrActions);
     threadInspector.appendChild(hdr);
+
+    // 全局并发活跃对话秒切栏（跨项目与独立会话：只要有任意后台对话正在运行或排有待办消息即浮现，支持 0ms 一键无损切换）
+    const concurrentBar = document.createElement("div");
+    concurrentBar.id = "mhh-ti-concurrent-bar";
+    concurrentBar.className = "mhh-ti-concurrent-bar";
+    concurrentBar.hidden = true;
+    threadInspector.appendChild(concurrentBar);
 
     const workbench = document.createElement("div");
     workbench.className = "mhh-ti-workbench";
@@ -19357,6 +19374,35 @@
     const isLiveRunningNow = act.liveTelemetry?.activityState === "running";
     let renderedTurnCount = 0;
     const turns = Array.isArray(act.turns) ? act.turns : [];
+    const INITIAL_SYNC_TURN_WINDOW = 18;
+    const PROGRESSIVE_PREPEND_BATCH = 18;
+    let pendingPrependEndIdx = 0;
+    let progressiveHydrationRaf = 0;
+
+    const flushPendingProgressiveTurnsNow = () => {
+      if (progressiveHydrationRaf) {
+        window.cancelAnimationFrame(progressiveHydrationRaf);
+        progressiveHydrationRaf = 0;
+      }
+      if (pendingPrependEndIdx <= 0) return;
+      const frag = document.createDocumentFragment();
+      for (let idx = 0; idx < pendingPrependEndIdx; idx += 1) {
+        frag.appendChild(
+          createTurnDomElement(turns[idx], act, resolvedWorkspaceId, {
+            isLatestTurn: false,
+            isLiveRunning: isLiveRunningNow,
+            turnIndex: idx,
+          })
+        );
+      }
+      const prevH = stream.scrollHeight;
+      stream.insertBefore(frag, stream.firstChild);
+      renderedTurnCount = turns.length;
+      pendingPrependEndIdx = 0;
+      const deltaH = stream.scrollHeight - prevH;
+      if (deltaH > 0) stream.scrollTop += deltaH;
+    };
+
     if (turns.length === 0) {
       const empty = document.createElement("div");
       empty.className = "mhh-ti-turn";
@@ -19372,16 +19418,56 @@
       empty.appendChild(bub);
       stream.appendChild(empty);
     } else {
-      turns.forEach((t, idx) => {
-        stream.appendChild(
-          createTurnDomElement(t, act, resolvedWorkspaceId, {
+      // 尾部优先极速首帧渲染（Frame 1 仅同步挂载最新 18 轮并在 <4ms 内立即可读可交互，历史较早轮次按 18 轮/帧无感渐进前插并精确锚定滚动高度）
+      const tailStartIdx = Math.max(0, turns.length - INITIAL_SYNC_TURN_WINDOW);
+      pendingPrependEndIdx = tailStartIdx;
+      const tailFrag = document.createDocumentFragment();
+      for (let idx = tailStartIdx; idx < turns.length; idx += 1) {
+        tailFrag.appendChild(
+          createTurnDomElement(turns[idx], act, resolvedWorkspaceId, {
             isLatestTurn: idx === turns.length - 1,
             isLiveRunning: isLiveRunningNow,
             turnIndex: idx,
           })
         );
-      });
-      renderedTurnCount = turns.length;
+      }
+      stream.appendChild(tailFrag);
+      renderedTurnCount = turns.length - tailStartIdx;
+
+      if (pendingPrependEndIdx > 0) {
+        const pumpOlderTurnsBatch = () => {
+          progressiveHydrationRaf = 0;
+          if (disposed || activeInspectedConversation !== act || !stream.isConnected || pendingPrependEndIdx <= 0) {
+            return;
+          }
+          const batchStart = Math.max(0, pendingPrependEndIdx - PROGRESSIVE_PREPEND_BATCH);
+          const frag = document.createDocumentFragment();
+          for (let idx = batchStart; idx < pendingPrependEndIdx; idx += 1) {
+            frag.appendChild(
+              createTurnDomElement(turns[idx], act, resolvedWorkspaceId, {
+                isLatestTurn: false,
+                isLiveRunning: isLiveRunningNow,
+                turnIndex: idx,
+              })
+            );
+          }
+          const wasPinnedBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 64;
+          const prevScrollH = stream.scrollHeight;
+          const prevScrollTop = stream.scrollTop;
+          stream.insertBefore(frag, stream.firstChild);
+          renderedTurnCount += pendingPrependEndIdx - batchStart;
+          pendingPrependEndIdx = batchStart;
+          if (wasPinnedBottom) {
+            stream.scrollTop = stream.scrollHeight;
+          } else {
+            stream.scrollTop = prevScrollTop + (stream.scrollHeight - prevScrollH);
+          }
+          if (pendingPrependEndIdx > 0) {
+            progressiveHydrationRaf = window.requestAnimationFrame(pumpOlderTurnsBatch);
+          }
+        };
+        progressiveHydrationRaf = window.requestAnimationFrame(pumpOlderTurnsBatch);
+      }
     }
 
     // [ZH] 截图 3 实时执行进度 HUD 置于会话消息流最底部（实时思维链正下方、截图 5 输入框正上方），始终紧随推理前沿
@@ -19390,6 +19476,14 @@
     liveHud.className = "mhh-ti-live-hud";
     populateLiveExecutionHud(liveHud, resolveEffectiveLiveTelemetry(act));
     stream.appendChild(liveHud);
+
+    // 会话时间线内联顺延待发消息卡片区（用户在正在运行的会话中继续发消息时，直接在当前回复正下方以清晰待发轮次卡片排布展示，支持一键转向/并行新开/撤回编辑/合并执行）
+    const inlineQueueEl = document.createElement("div");
+    inlineQueueEl.id = "mhh-ti-inline-queue";
+    inlineQueueEl.className = "mhh-ti-inline-queue";
+    inlineQueueEl.hidden = true;
+    stream.appendChild(inlineQueueEl);
+
     chatCol.appendChild(stream);
 
     // [ZH] 极简输入框：仅保留左下角单一 `+`（添加文件或文件夹）与右下角发送按钮；模型切换器直接位于 Orca 最底部原生状态栏
@@ -20109,7 +20203,7 @@
     quietMemBtn.type = "button";
     quietMemBtn.className = "mhh-ti-quiet-btn";
     quietMemBtn.dataset.openSessionMemory = sessKey;
-    quietMemBtn.innerHTML = `${build3dRotatingMemoryPrismSvg()}<span>${L("\u8bb0\u5fc6", "Memory")}</span>`;
+    quietMemBtn.innerHTML = `${build3dRotatingMemoryPrismSvg()}<span>Mem.</span>`;
     quietMemBtn.title = L(
       "\u4f1a\u8bdd\u8bb0\u5fc6 \u00b7 \u67e5\u770b\u6216\u7528\u81ea\u7136\u8bed\u8a00\u66f4\u65b0",
       "Conversation Memory \u00b7 View or update in plain language"
@@ -20126,14 +20220,16 @@
 
     const quietTermBtn = document.createElement("button");
     quietTermBtn.type = "button";
-    quietTermBtn.className = `mhh-ti-quiet-btn${rightTermExpanded ? " is-active" : ""}`;
+    quietTermBtn.className = `mhh-ti-quiet-btn is-icon-only${rightTermExpanded ? " is-active" : ""}`;
     quietTermBtn.dataset.toggleCenterTerminal = "1";
     quietTermBtn.setAttribute("aria-pressed", String(Boolean(rightTermExpanded)));
-    quietTermBtn.innerHTML = `${buildQuietMonoTerminalSvg()}<span>${L("\u7ec8\u7aef", "Terminal")}</span>`;
-    quietTermBtn.title = L(
+    quietTermBtn.innerHTML = buildQuietMonoTerminalSvg();
+    const termTip = L(
       "\u5c55\u5f00/\u6536\u8d77\u5bf9\u8bdd\u6846\u5e95\u90e8\u7cfb\u7edf\u7ea7 CLI \u7ec8\u7aef (Ctrl+`)",
       "Toggle Bottom System-Level CLI Terminal (Ctrl+`)"
     );
+    quietTermBtn.title = termTip;
+    quietTermBtn.setAttribute("aria-label", termTip);
     quietTermBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       setRightDockedTerminalOpen(!rightTermExpanded);
@@ -20465,168 +20561,151 @@
       const qItems = Array.isArray(hubPromptQueuesBySessionKey[sessKey])
         ? hubPromptQueuesBySessionKey[sessKey]
         : [];
-      const curProj = act.projectPath
-        ? hubProjectsMeta.find(
-            (p) => p.path && normalizePosix(p.path).toLowerCase() === normalizePosix(act.projectPath).toLowerCase()
-          )
-        : null;
-      const nowMs = Date.now();
-      const parallelSiblings = (curProj?.sessions || []).filter((s) => {
+
+      // A) 顶栏跨项目并发活跃对话秒切条（同时开多个对话并发运行时，顶部标签式清晰排布 + 0ms 一键秒切）
+      const allConcurrentRecords = [];
+      const seenConcKeys = new Set();
+      const considerConcurrentSession = (s, projPathStr, projNameStr) => {
+        if (!s || !s.id) return;
         const sKey = `${s.harness}:${s.id}`;
-        if (sKey === sessKey) return false;
+        if (seenConcKeys.has(sKey)) return;
+        const locStream = activeInspectorStreamsBySessionKey.get(sKey);
         const isLiveRunning =
-          s.livePaneState === "working" || (s.activityState === "running" && !s.allStepsCompleted);
-        const hasPendingQueue = (hubPromptQueuesBySessionKey[sKey] || []).some(
+          Boolean(locStream && !locStream.finished) ||
+          hubActiveInspectorSessionKeys.has(sKey) ||
+          s.livePaneState === "working" ||
+          (s.activityState === "running" && !s.allStepsCompleted);
+        const qCount = (hubPromptQueuesBySessionKey[sKey] || []).filter(
           (q) => q.status === "queued" || q.status === "dispatching"
-        );
-        const isRecentParallelFork =
-          Boolean(s.continuedFrom) && nowMs - (Number(s.updatedAt) || 0) < 25 * 60 * 1000;
-        return isLiveRunning || hasPendingQueue || isRecentParallelFork;
-      });
-      const liveRec = findLiveSessionRecordByKey(sessKey);
-      const subagents =
-        Array.isArray(liveRec?.session?.subagents) && liveRec.session.subagents.length > 0
-          ? liveRec.session.subagents
-          : Array.isArray(act.subagents)
-            ? act.subagents
-            : [];
-      const runningSubagents = subagents.filter((x) => x && x.status === "running");
-
-      if (parallelSiblings.length === 0 && runningSubagents.length === 0 && qItems.length === 0) {
-        demandDeck.hidden = true;
-        demandDeck.replaceChildren();
-        return;
+        ).length;
+        if (!isLiveRunning && qCount === 0) return;
+        seenConcKeys.add(sKey);
+        allConcurrentRecords.push({
+          key: sKey,
+          session: s,
+          projPath: projPathStr || s.projectPath || "",
+          projName: projNameStr || s.projectName || "",
+          isRunning: isLiveRunning,
+          qCount,
+        });
+      };
+      for (const p of hubProjectsMeta) {
+        for (const s of p.sessions || []) considerConcurrentSession(s, p.path || "", p.name || "");
+      }
+      for (const s of hubStandaloneSessions) {
+        considerConcurrentSession(s, "", "");
+      }
+      for (const [runKey, stRec] of activeInspectorStreamsBySessionKey.entries()) {
+        if (stRec && !stRec.finished && !seenConcKeys.has(runKey)) {
+          const [rh, rsid] = runKey.split(":");
+          const liveHit = findLiveSessionRecordByKey(runKey);
+          considerConcurrentSession(
+            liveHit?.session || {
+              id: rsid,
+              harness: rh || "antigravity",
+              title: runKey === sessKey ? act.title : rsid,
+              projectPath: liveHit?.project?.path || "",
+            },
+            liveHit?.project?.path || "",
+            liveHit?.project?.name || ""
+          );
+        }
       }
 
-      demandDeck.hidden = false;
-      demandDeck.replaceChildren();
-
-      // 1) 同项目并行需求运筹矩阵（直观呈现同项目正在并行运行或刚分叉完成的兄弟通道 + 一键无损秒切）
-      if (parallelSiblings.length > 0) {
-        const pHdr = document.createElement("div");
-        pHdr.className = "mhh-tdo-queue-hdr";
-        const pTitle = document.createElement("span");
-        pTitle.className = "mhh-tdo-text";
-        pTitle.style.fontWeight = "600";
-        pTitle.textContent = `\u26a1 ${L("\u5e76\u884c\u9700\u6c42\u8fd0\u7b79", "Parallel Demand Lanes")} · ${L("\u5f53\u524d\u4f1a\u8bdd", "Current")} + ${parallelSiblings.length} ${L("\u6761\u5e76\u884c\u901a\u9053", "parallel lane(s)")}`;
-        pHdr.appendChild(pTitle);
-        demandDeck.appendChild(pHdr);
-      }
-      for (const sib of parallelSiblings.slice(0, 4)) {
-        const sibRunning =
-          sib.livePaneState === "working" || (sib.activityState === "running" && !sib.allStepsCompleted);
-        const pRow = document.createElement("div");
-        pRow.className = "mhh-tdo-parallel-row";
-        pRow.dataset.parallelSiblingKey = `${sib.harness}:${sib.id}`;
-        if (sibRunning) {
-          const dot = document.createElement("span");
-          dot.className = "mhh-breath-dot";
-          dot.style.width = "5.5px";
-          dot.style.height = "5.5px";
-          pRow.appendChild(dot);
+      const hasOtherConcurrent = allConcurrentRecords.some((r) => r.key !== sessKey);
+      if (!hasOtherConcurrent) {
+        concurrentBar.hidden = true;
+        concurrentBar.replaceChildren();
+      } else {
+        // 若当前查看的会话处于静息态，也将其作为首个当前标签固定展示，便于在运行态与静息态会话间来回对照切换
+        if (!seenConcKeys.has(sessKey)) {
+          allConcurrentRecords.unshift({
+            key: sessKey,
+            session: {
+              id: act.sessionId,
+              harness: act.harness,
+              title: act.title || act.sessionId,
+              filePath: act.filePath || "",
+              projectPath: act.projectPath || "",
+            },
+            projPath: act.projectPath || "",
+            projName: act.projectName || "",
+            isRunning: false,
+            qCount: qItems.length,
+          });
         } else {
-          const chk = document.createElement("span");
-          chk.className = "mhh-tdo-pill";
-          chk.textContent = L("\u5e76\u884c\u5c31\u7eea", "Ready");
-          pRow.appendChild(chk);
+          allConcurrentRecords.sort((a, b) => Number(b.key === sessKey) - Number(a.key === sessKey));
         }
-        const ic = document.createElement("span");
-        ic.className = "mhh-oem-wrap";
-        ic.innerHTML = buildOemBrandSvg(sib.harness);
-        const txt = document.createElement("span");
-        txt.className = "mhh-tdo-text";
-        const stepInfo = sib.phaseSummary
-          ? ` · ${sib.phaseSummary}`
-          : sib.meta
-            ? ` · ${sib.meta}`
-            : "";
-        const statePrefix = sibRunning
-          ? L("\u5e76\u884c\u6267\u884c\u4e2d", "Running in parallel")
-          : L("\u5e76\u884c\u901a\u9053", "Parallel lane");
-        txt.textContent = `${statePrefix}: ${sib.title}${stepInfo}`;
-        const jumpBtn = document.createElement("button");
-        jumpBtn.type = "button";
-        jumpBtn.className = "mhh-tdo-btn is-accent";
-        jumpBtn.textContent = L("\u5207\u6362\u67e5\u770b \u2197", "View \u2197");
-        jumpBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          openSessionInStageByRecord(sib, curProj?.path || act.projectPath || "");
-        });
-        pRow.append(ic, txt, jumpBtn);
-        demandDeck.appendChild(pRow);
-      }
+        concurrentBar.hidden = false;
+        concurrentBar.replaceChildren();
+        const activeRunTotal = allConcurrentRecords.filter((x) => x.isRunning || x.qCount > 0).length;
+        const lbl = document.createElement("span");
+        lbl.className = "mhh-ti-conc-label";
+        lbl.textContent = `\u26a1 ${activeRunTotal} ${L("\u5e76\u53d1\u4f1a\u8bdd", "Concurrent")}`;
+        concurrentBar.appendChild(lbl);
 
-      // 2) Active Running Subagents Only (just-in-time: disappears automatically once subagents finish)
-      if (runningSubagents.length > 0) {
-        const subExpanded = expandedSubagentSessionKeys.has(sessKey);
-        const subHdr = document.createElement("div");
-        subHdr.className = "mhh-tdo-subagent-hdr";
-        subHdr.style.cursor = "pointer";
-        const roleCounts = new Map();
-        for (const sa of runningSubagents) {
-          const rName = sa.role || sa.name || sa.typeName || "Subagent";
-          roleCounts.set(rName, (roleCounts.get(rName) || 0) + 1);
-        }
-        const rolesPreview = Array.from(roleCounts.entries())
-          .slice(0, 3)
-          .map(([rName, cnt]) => (cnt > 1 ? `${rName} \u00d7${cnt}` : rName))
-          .join(" \u00b7 ");
-        const subDot = document.createElement("span");
-        subDot.className = "mhh-breath-dot";
-        subDot.style.width = "5px";
-        subDot.style.height = "5px";
-        const subTxt = document.createElement("span");
-        subTxt.className = "mhh-tdo-text";
-        subTxt.textContent = `${subExpanded ? "\u25be" : "\u25b8"} \u21b3 ${runningSubagents.length} ${L("\u4e2a\u5b50\u4ee3\u7406\u5e76\u884c\u4e2d", "active subagent(s)")} \u00b7 ${rolesPreview}`;
-        subHdr.append(subDot, subTxt);
-        subHdr.addEventListener("click", () => {
-          if (expandedSubagentSessionKeys.has(sessKey)) expandedSubagentSessionKeys.delete(sessKey);
-          else expandedSubagentSessionKeys.add(sessKey);
-          renderDemandOrchestratorUi();
-        });
-        demandDeck.appendChild(subHdr);
-
-        if (subExpanded) {
-          const subList = document.createElement("div");
-          subList.className = "mhh-tdo-subagent-list";
-          for (const sa of runningSubagents) {
-            const sItem = document.createElement("div");
-            sItem.className = "mhh-tdo-subagent-item";
-            const sRole = document.createElement("span");
-            sRole.className = "mhh-tdo-text";
-            sRole.textContent = `${sa.role || sa.name || "Subagent"}${sa.typeName ? ` (${sa.typeName})` : ""}`;
-            const sPill = document.createElement("span");
-            sPill.className = "mhh-tdo-pill";
-            sPill.textContent = L("\u6267\u884c\u4e2d", "Running");
-            sItem.append(sRole, sPill);
-            subList.appendChild(sItem);
+        for (const rec of allConcurrentRecords.slice(0, 8)) {
+          const tab = document.createElement("button");
+          tab.type = "button";
+          tab.className = `mhh-ti-conc-tab${rec.key === sessKey ? " is-current" : ""}`;
+          tab.dataset.concurrentSessionKey = rec.key;
+          if (rec.isRunning) {
+            const dot = document.createElement("span");
+            dot.className = "mhh-breath-dot";
+            dot.style.width = "5.5px";
+            dot.style.height = "5.5px";
+            tab.appendChild(dot);
           }
-          demandDeck.appendChild(subList);
+          const ic = document.createElement("span");
+          ic.className = "mhh-oem-wrap";
+          ic.innerHTML = buildOemBrandSvg(rec.session.harness);
+          const tSpan = document.createElement("span");
+          tSpan.className = "mhh-ti-conc-title";
+          tSpan.textContent = rec.session.title || rec.session.id;
+          tab.append(ic, tSpan);
+          if (rec.qCount > 0) {
+            const mSpan = document.createElement("span");
+            mSpan.className = "mhh-ti-conc-meta";
+            mSpan.textContent = `+${rec.qCount}`;
+            tab.appendChild(mSpan);
+          }
+          tab.title = [
+            rec.session.title || rec.session.id,
+            rec.projName || "",
+            rec.isRunning ? L("\u8fd0\u884c\u4e2d", "Running") : L("\u5f53\u524d\u89c6\u56fe", "Viewing"),
+          ]
+            .filter(Boolean)
+            .join(" \u00b7 ");
+          tab.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            if (rec.key === sessKey) return;
+            openSessionInStageByRecord(rec.session, rec.projPath);
+          });
+          concurrentBar.appendChild(tab);
         }
       }
 
-      // 3) 会话内无损待办指令队列（顺延接续 / 合并执行 / 立即转向 / 并行新开 / 撤回草稿）
-      if (qItems.length > 0) {
-        const qHdr = document.createElement("div");
-        qHdr.className = "mhh-tdo-queue-hdr";
-        const qTitle = document.createElement("span");
-        qTitle.className = "mhh-tdo-text";
-        qTitle.style.fontWeight = "600";
-        qTitle.textContent = `\u23f3 ${L("\u5f85\u529e\u961f\u5217", "Queued Demands")} (${qItems.length})`;
-        qHdr.appendChild(qTitle);
+      // B) 会话消息流时间线内联待发轮次卡片（紧接在当前活跃思维链与回复正下方，直观展现后续消息排布顺序）
+      const wasNearBottomForQueue = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 140;
+      if (qItems.length === 0) {
+        inlineQueueEl.hidden = true;
+        inlineQueueEl.replaceChildren();
+      } else {
+        inlineQueueEl.hidden = false;
+        inlineQueueEl.replaceChildren();
 
-        const qHdrActs = document.createElement("div");
-        qHdrActs.className = "mhh-tdo-acts";
+        const iqHdr = document.createElement("div");
+        iqHdr.className = "mhh-ti-iq-hdr";
+        const iqTitle = document.createElement("span");
+        iqTitle.textContent = `\u23f3 ${L("\u5df2\u6392\u5165\u672c\u5bf9\u8bdd\u540e\u7eed\u961f\u5217\uff08\u5f53\u524d\u56de\u590d\u7ed3\u675f\u540e\u6309\u5e8f\u81ea\u52a8\u63a5\u7eed\uff09", "Queued Follow-Ups in This Conversation (auto-runs in order)")} \u00b7 ${qItems.length}`;
+        iqHdr.appendChild(iqTitle);
+
         if (qItems.filter((x) => x.status === "queued" || x.status === "failed").length >= 2) {
           const coalBtn = document.createElement("button");
           coalBtn.type = "button";
           coalBtn.className = "mhh-tdo-btn is-accent";
           coalBtn.dataset.queueAction = "coalesce";
-          coalBtn.textContent = L("\u5408\u5e76\u6267\u884c", "Coalesce All");
-          coalBtn.title = L(
-            "\u5c06\u961f\u5217\u4e2d\u7684\u591a\u6761\u9700\u6c42\u6309\u987a\u5e8f\u5408\u5e76\u4e3a\u4e00\u6761\u7ed3\u6784\u5316\u6307\u4ee4\u7edf\u4e00\u6267\u884c",
-            "Merge queued demands into one structured numbered prompt"
-          );
+          coalBtn.textContent = L("\u5408\u5e76\u4e3a\u5355\u6761\u6267\u884c", "Coalesce All");
           coalBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
             void invokeGatewayRpc(
@@ -20640,37 +20719,28 @@
               renderUnifiedSidebarTree();
             });
           });
-          qHdrActs.appendChild(coalBtn);
+          iqHdr.appendChild(coalBtn);
         }
-        qHdr.appendChild(qHdrActs);
-        demandDeck.appendChild(qHdr);
+        inlineQueueEl.appendChild(iqHdr);
 
-        const qListEl = document.createElement("div");
-        qListEl.className = "mhh-tdo-queue-list";
         qItems.forEach((item, idx) => {
-          const row = document.createElement("div");
-          row.className = "mhh-tdo-queue-item";
-          row.dataset.queueItemId = item.id;
+          const qCard = document.createElement("div");
+          qCard.className = `mhh-ti-queued-card${item.status === "failed" ? " is-failed" : ""}`;
+          qCard.dataset.queueItemId = item.id;
 
-          const idxEl = document.createElement("span");
-          idxEl.className = "mhh-tdo-idx";
-          idxEl.textContent = `#${idx + 1}`;
-
-          const bodyEl = document.createElement("span");
-          bodyEl.className = "mhh-tdo-text";
-          const attNote = Array.isArray(item.attachments) && item.attachments.length > 0 ? `[+${item.attachments.length}] ` : "";
-          bodyEl.textContent = `${attNote}${item.displayPrompt || item.prompt}`;
-          bodyEl.title = item.displayPrompt || item.prompt;
-
-          const stPill = document.createElement("span");
-          stPill.className = `mhh-tdo-pill${item.status === "failed" ? " is-error" : ""}`;
-          stPill.textContent =
+          const qcTop = document.createElement("div");
+          qcTop.className = "mhh-ti-qc-top";
+          const qcBadge = document.createElement("span");
+          qcBadge.className = "mhh-ti-qc-badge";
+          const statusLabel =
             item.status === "dispatching"
-              ? L("\u6d3e\u53d1\u4e2d", "Sending")
+              ? L("\u6b63\u5728\u6d3e\u53d1\u2026", "Dispatching\u2026")
               : item.status === "failed"
-                ? L("\u5931\u8d25", "Failed")
-                : L("\u987a\u5ef6\u5f85\u53d1", "Next");
-          if (item.error) stPill.title = item.error;
+                ? L("\u53d1\u9001\u5931\u8d25", "Failed")
+                : idx === 0
+                  ? L("\u4e0b\u4e00\u8f6e\u81ea\u52a8\u63a5\u7eed", "Runs automatically next")
+                  : L(`\u987a\u5ef6\u7b2c ${idx + 1} \u987a\u4f4d`, `Queued #${idx + 1}`);
+          qcBadge.textContent = `#${idx + 1} \u00b7 ${statusLabel}`;
 
           const acts = document.createElement("div");
           acts.className = "mhh-tdo-acts";
@@ -20696,15 +20766,14 @@
             acts.appendChild(retryBtn);
           }
 
-          // 立即转向（Steer Now）
           const steerBtn = document.createElement("button");
           steerBtn.type = "button";
           steerBtn.className = "mhh-tdo-btn";
           steerBtn.dataset.queueAction = "steer";
-          steerBtn.textContent = L("\u26a1 \u7acb\u5373\u8f6c\u5411", "\u26a1 Steer");
+          steerBtn.textContent = L("\u26a1 \u7acb\u5373\u8f6c\u5411", "\u26a1 Steer Now");
           steerBtn.title = L(
             "\u7acb\u5373\u4e2d\u65ad\u5f53\u524d\u8f6e\u6b21\u5e76\u539f\u5730\u6267\u884c\u8be5\u6307\u4ee4",
-            "Checkpoint active turn and run this instruction immediately"
+            "Interrupt current turn and run this instruction immediately"
           );
           steerBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
@@ -20753,7 +20822,6 @@
           });
           acts.appendChild(steerBtn);
 
-          // 并行新开（Fork Parallel Session）
           const forkBtn = document.createElement("button");
           forkBtn.type = "button";
           forkBtn.className = "mhh-tdo-btn is-accent";
@@ -20795,12 +20863,11 @@
           });
           acts.appendChild(forkBtn);
 
-          // 撤回草稿（Withdraw to Composer without losing 1 char）
           const withdrawBtn = document.createElement("button");
           withdrawBtn.type = "button";
           withdrawBtn.className = "mhh-tdo-btn";
           withdrawBtn.dataset.queueAction = "withdraw";
-          withdrawBtn.textContent = "\u00d7";
+          withdrawBtn.textContent = L("\u270e \u64a4\u56de", "\u270e Edit");
           withdrawBtn.title = L("\u64a4\u56de\u81f3\u8f93\u5165\u6846\u7f16\u8f91", "Withdraw back to composer input");
           withdrawBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
@@ -20828,10 +20895,125 @@
           });
           acts.appendChild(withdrawBtn);
 
-          row.append(idxEl, bodyEl, stPill, acts);
-          qListEl.appendChild(row);
+          qcTop.append(qcBadge, acts);
+          const qcBody = document.createElement("div");
+          qcBody.className = "mhh-ti-qc-body";
+          const attNote =
+            Array.isArray(item.attachments) && item.attachments.length > 0
+              ? `[📎 ${item.attachments.length}] `
+              : "";
+          qcBody.textContent = `${attNote}${item.displayPrompt || item.prompt}`;
+          qCard.append(qcTop, qcBody);
+          inlineQueueEl.appendChild(qCard);
         });
-        demandDeck.appendChild(qListEl);
+        if (wasNearBottomForQueue) {
+          requestAnimationFrame(() => {
+            stream.scrollTop = stream.scrollHeight;
+          });
+        }
+      }
+
+      // C) 输入框上方轻量提示条仅展示当前会话正在运行的子代理或刚完成分叉的兄弟会话（不再与顶栏并发条和流内待发卡片重复堆叠）
+      const curProj = act.projectPath
+        ? hubProjectsMeta.find(
+            (p) => p.path && normalizePosix(p.path).toLowerCase() === normalizePosix(act.projectPath).toLowerCase()
+          )
+        : null;
+      const nowMs = Date.now();
+      const finishedRecentForks = (curProj?.sessions || []).filter((s) => {
+        const sKey = `${s.harness}:${s.id}`;
+        if (sKey === sessKey || seenConcKeys.has(sKey)) return false;
+        return Boolean(s.continuedFrom) && nowMs - (Number(s.updatedAt) || 0) < 20 * 60 * 1000;
+      });
+      const liveRec = findLiveSessionRecordByKey(sessKey);
+      const subagents =
+        Array.isArray(liveRec?.session?.subagents) && liveRec.session.subagents.length > 0
+          ? liveRec.session.subagents
+          : Array.isArray(act.subagents)
+            ? act.subagents
+            : [];
+      const runningSubagents = subagents.filter((x) => x && x.status === "running");
+
+      if (finishedRecentForks.length === 0 && runningSubagents.length === 0) {
+        demandDeck.hidden = true;
+        demandDeck.replaceChildren();
+        return;
+      }
+
+      demandDeck.hidden = false;
+      demandDeck.replaceChildren();
+
+      for (const sib of finishedRecentForks.slice(0, 2)) {
+        const pRow = document.createElement("div");
+        pRow.className = "mhh-tdo-parallel-row";
+        pRow.dataset.parallelSiblingKey = `${sib.harness}:${sib.id}`;
+        const chk = document.createElement("span");
+        chk.className = "mhh-tdo-pill";
+        chk.textContent = L("\u5e76\u884c\u5df2\u5b8c\u6210", "Fork Ready");
+        const ic = document.createElement("span");
+        ic.className = "mhh-oem-wrap";
+        ic.innerHTML = buildOemBrandSvg(sib.harness);
+        const txt = document.createElement("span");
+        txt.className = "mhh-tdo-text";
+        txt.textContent = sib.title;
+        const jumpBtn = document.createElement("button");
+        jumpBtn.type = "button";
+        jumpBtn.className = "mhh-tdo-btn is-accent";
+        jumpBtn.textContent = L("\u67e5\u770b \u2197", "View \u2197");
+        jumpBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          openSessionInStageByRecord(sib, curProj?.path || act.projectPath || "");
+        });
+        pRow.append(chk, ic, txt, jumpBtn);
+        demandDeck.appendChild(pRow);
+      }
+
+      if (runningSubagents.length > 0) {
+        const subExpanded = expandedSubagentSessionKeys.has(sessKey);
+        const subHdr = document.createElement("div");
+        subHdr.className = "mhh-tdo-subagent-hdr";
+        subHdr.style.cursor = "pointer";
+        const roleCounts = new Map();
+        for (const sa of runningSubagents) {
+          const rName = sa.role || sa.name || sa.typeName || "Subagent";
+          roleCounts.set(rName, (roleCounts.get(rName) || 0) + 1);
+        }
+        const rolesPreview = Array.from(roleCounts.entries())
+          .slice(0, 3)
+          .map(([rName, cnt]) => (cnt > 1 ? `${rName} \u00d7${cnt}` : rName))
+          .join(" \u00b7 ");
+        const subDot = document.createElement("span");
+        subDot.className = "mhh-breath-dot";
+        subDot.style.width = "5px";
+        subDot.style.height = "5px";
+        const subTxt = document.createElement("span");
+        subTxt.className = "mhh-tdo-text";
+        subTxt.textContent = `${subExpanded ? "\u25be" : "\u25b8"} \u21b3 ${runningSubagents.length} ${L("\u4e2a\u5b50\u4ee3\u7406\u5e76\u884c\u4e2d", "active subagent(s)")} \u00b7 ${rolesPreview}`;
+        subHdr.append(subDot, subTxt);
+        subHdr.addEventListener("click", () => {
+          if (expandedSubagentSessionKeys.has(sessKey)) expandedSubagentSessionKeys.delete(sessKey);
+          else expandedSubagentSessionKeys.add(sessKey);
+          renderDemandOrchestratorUi();
+        });
+        demandDeck.appendChild(subHdr);
+
+        if (subExpanded) {
+          const subList = document.createElement("div");
+          subList.className = "mhh-tdo-subagent-list";
+          for (const sa of runningSubagents) {
+            const sItem = document.createElement("div");
+            sItem.className = "mhh-tdo-subagent-item";
+            const sRole = document.createElement("span");
+            sRole.className = "mhh-tdo-text";
+            sRole.textContent = `${sa.role || sa.name || "Subagent"}${sa.typeName ? ` (${sa.typeName})` : ""}`;
+            const sPill = document.createElement("span");
+            sPill.className = "mhh-tdo-pill";
+            sPill.textContent = L("\u6267\u884c\u4e2d", "Running");
+            sItem.append(sRole, sPill);
+            subList.appendChild(sItem);
+          }
+          demandDeck.appendChild(subList);
+        }
       }
     };
     activeDemandOrchestratorRefresh = renderDemandOrchestratorUi;
@@ -21210,34 +21392,6 @@
       void activeOpenSplitFileFn(lastOpenSplitSpec);
     }
 
-    const triggerSessionWarmPipePrewarm = () => {
-      if (disposed || chosenHarness !== act.harness) return;
-      if (chosenHarness !== "antigravity" && chosenHarness !== "claude") return;
-      if (isSessionCurrentlyBusy(sessKey, act)) return;
-      const curModel = resolveCurrentVendorModel(chosenHarness);
-      const curEffort = resolveCurrentVendorEffort(chosenHarness);
-      const curFast = isCurrentVendorFast(chosenHarness);
-      void invokeGatewayRpc(
-        "hub.sidebarMessage",
-        {
-          type: "prewarmInspectorTurn",
-          sourceHarness: act.harness,
-          sessionId: act.sessionId,
-          targetHarness: chosenHarness,
-          projectPath: resolveEffectiveSessionProjectPath(sessKey, act),
-          modelId: curModel.id,
-          thinkingEffort: curEffort.id,
-          fastMode: curFast,
-          permissionMode: composerPermissionMode,
-        },
-        "sidebar"
-      ).catch(() => {});
-    };
-    ta.addEventListener("focus", triggerSessionWarmPipePrewarm);
-    if (document.hasFocus()) {
-      window.setTimeout(triggerSessionWarmPipePrewarm, 180);
-    }
-
     requestAnimationFrame(() => {
       autoResizeTextarea();
       stream.scrollTop = stream.scrollHeight;
@@ -21247,6 +21401,7 @@
     // [EN] Always-alive cross-window conversation & Chain-of-Thought sync: instant SSE trigger + adaptive tailing (1s when running/thinking, 2.8s when idle) with zero-jump scroll preservation
     let pullInFlight = false;
     const reconcileInspectorTurnsDom = (freshTurns, fresh, freshLiveRunning) => {
+      flushPendingProgressiveTurnsNow();
       const prevStreamScrollTop = stream.scrollTop;
       const wasNearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 140;
       if (freshTurns.length === 0) return;
@@ -21512,7 +21667,8 @@
     if (lastOpenSplitSpec && lastOpenSplitSpec.sessKey !== sessKey) {
       lastOpenSplitSpec = null;
     }
-    if (Array.isArray(act.turns) && act.turns.length > 0) {
+    const activeStreamRec = activeInspectorStreamsBySessionKey.get(sessKey);
+    if (Array.isArray(act.turns) && act.turns.length > 0 && !(activeStreamRec && !activeStreamRec.finished)) {
       sessionPayloadCache.set(sessKey, act);
     }
     if (act.projectPath) {
@@ -21525,7 +21681,6 @@
     const wsTarget = resolveOrcaWorkspaceTarget(st, act.projectPath, act.workspaceId);
 
     // 若当前会话正处于原地流式回复生成途中，屏蔽迟到的 openConversationInOrca 全量重绘，保护实时流式气泡
-    const activeStreamRec = activeInspectorStreamsBySessionKey.get(sessKey);
     if (
       !threadInspector.hidden &&
       activeInspectedConversation &&
@@ -21850,12 +22005,14 @@
     const isSilentBg = Boolean(
       opts?.silent || name === "hub.pollState" || BACKGROUND_SILENT_RPC_TYPES.has(msgType)
     );
+    const effectiveOrigin = opts?.pinnedOrigin || ORIGIN;
+    const effectiveToken = opts?.pinnedToken || TOKEN;
     const sendFetchOnce = async () => {
-      const resp = await fetch(`${ORIGIN}/rpc`, {
+      const resp = await fetch(`${effectiveOrigin}/rpc`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Mhh-Token": TOKEN,
+          "X-Mhh-Token": effectiveToken,
         },
         body: JSON.stringify({ name, input: input || {} }),
       });
@@ -23801,6 +23958,7 @@
   let omniCurrentItems = [];
   let omniDebounceTimer = 0;
   let omniReqSeq = 0;
+  let omniActiveAbortCtrl = null;
   let omniDragOffsetX = 0;
   let omniDragOffsetY = 0;
 
@@ -23809,37 +23967,202 @@
       clearTimeout(omniDebounceTimer);
       omniDebounceTimer = 0;
     }
+    if (omniActiveAbortCtrl) {
+      try {
+        omniActiveAbortCtrl.abort();
+      } catch {}
+      omniActiveAbortCtrl = null;
+    }
     omniReqSeq++;
     omniBackdropEl.hidden = true;
     omniBackdropEl.replaceChildren();
   }
 
+  function isClientOneEditTypoAscii(needleLow, wordLow) {
+    const n = needleLow.length;
+    const m = wordLow.length;
+    if (n < 4 || Math.abs(n - m) > 1 || !/^[a-z0-9]+$/.test(needleLow) || !/^[a-z0-9]+$/.test(wordLow)) {
+      return false;
+    }
+    if (n === m) {
+      const diffs = [];
+      for (let i = 0; i < n; i += 1) {
+        if (needleLow[i] !== wordLow[i]) {
+          diffs.push(i);
+          if (diffs.length > 2) return false;
+        }
+      }
+      if (diffs.length === 1) return true;
+      if (diffs.length === 2) {
+        const [i, j] = diffs;
+        return j === i + 1 && needleLow[i] === wordLow[j] && needleLow[j] === wordLow[i];
+      }
+      return false;
+    }
+    const shorter = n < m ? needleLow : wordLow;
+    const longer = n < m ? wordLow : needleLow;
+    let si = 0;
+    let li = 0;
+    let skipped = false;
+    while (si < shorter.length && li < longer.length) {
+      if (shorter[si] === longer[li]) {
+        si += 1;
+        li += 1;
+      } else if (!skipped) {
+        skipped = true;
+        li += 1;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // [ZH] 三级 Spotlight 模糊高亮器：同时高亮精确词项、中文非连续关键字、驼峰/路径首字母子序列（如 opc -> orcaPrismClient）及 1 编辑距离拼写容错命中词
+  // [EN] 3-tier Spotlight fuzzy highlighter: exact/multi-token substrings, non-contiguous CJK chars, camelCase/boundary subsequences, and 1-edit typo words
   function appendHighlightedQueryText(el, rawText, query) {
     const src = String(rawText || "");
-    const q = String(query || "").trim().replace(/:(\d+)(?::\d+)?$/, "").trim();
-    if (!q || q.length < 1) {
+    let q = String(query || "").trim();
+    q = q.replace(/^(?:m|mem|memory|s|chat|session|f|code|file|e|evo):/i, "").trim();
+    q = q.replace(/:(\d+)(?::\d+)?$/, "").trim();
+    if (!q || !src) {
       el.textContent = src;
       return;
     }
-    const tokens = q
-      .split(/\s+/)
-      .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-      .filter(Boolean);
-    if (!tokens.length) {
-      el.textContent = src;
-      return;
+
+    const mask = new Uint8Array(src.length);
+    const srcLow = src.toLowerCase();
+    const rawTokens = q.split(/\s+/).filter(Boolean);
+
+    const markSpan = (start, end) => {
+      for (let i = Math.max(0, start); i < Math.min(src.length, end); i += 1) {
+        mask[i] = 1;
+      }
+    };
+
+    for (const rawTok of rawTokens) {
+      const tokLow = rawTok.toLowerCase();
+      if (!tokLow) continue;
+
+      // Tier 1: 直接子串全量标记
+      let foundDirect = false;
+      let searchFrom = 0;
+      while (searchFrom < srcLow.length) {
+        const pos = srcLow.indexOf(tokLow, searchFrom);
+        if (pos < 0) break;
+        foundDirect = true;
+        markSpan(pos, pos + tokLow.length);
+        searchFrom = pos + Math.max(1, tokLow.length);
+      }
+      if (foundDirect) continue;
+
+      // Tier 2: CJK 中文双字组与有序非连续单字高亮（如输入「全局高亮」在「全局智能搜索结果高亮」中高亮「全局」与「高亮」）
+      const cjkChars = [...tokLow].filter((ch) => /[\u3400-\u9fff\uf900-\ufaff]/.test(ch));
+      if (cjkChars.length >= 2) {
+        let anyBigram = false;
+        for (let k = 0; k < cjkChars.length - 1; k += 1) {
+          const bg = cjkChars[k] + cjkChars[k + 1];
+          let from = 0;
+          while (from < srcLow.length) {
+            const p = srcLow.indexOf(bg, from);
+            if (p < 0) break;
+            anyBigram = true;
+            markSpan(p, p + bg.length);
+            from = p + 1;
+          }
+        }
+        // 有序子序列逐字补齐（保证非连续单字也能精准高亮）
+        let qi = 0;
+        const matchedPositions = [];
+        for (let ci = 0; ci < srcLow.length && qi < cjkChars.length; ci += 1) {
+          if (srcLow[ci] === cjkChars[qi]) {
+            matchedPositions.push(ci);
+            qi += 1;
+          }
+        }
+        if (
+          matchedPositions.length === cjkChars.length &&
+          matchedPositions[matchedPositions.length - 1] - matchedPositions[0] <= 42
+        ) {
+          for (const pos of matchedPositions) markSpan(pos, pos + 1);
+          continue;
+        }
+        if (anyBigram) continue;
+      }
+
+      // Tier 3a: 1 编辑距离拼写容错词级高亮（如 `omniserch` 高亮 `omniSearch`）
+      if (tokLow.length >= 4 && /^[a-z0-9]+$/.test(tokLow)) {
+        const wordRe = /[a-z0-9]+/gi;
+        let wm;
+        let matchedTypo = false;
+        while ((wm = wordRe.exec(srcLow)) !== null) {
+          const w = wm[0];
+          if (
+            isClientOneEditTypoAscii(tokLow, w) ||
+            (w.length > tokLow.length + 1 &&
+              (isClientOneEditTypoAscii(tokLow, w.slice(0, tokLow.length + 1)) ||
+                isClientOneEditTypoAscii(tokLow, w.slice(0, tokLow.length))))
+          ) {
+            const hlLen = Math.min(w.length, tokLow.length + 1);
+            markSpan(wm.index, wm.index + hlLen);
+            matchedTypo = true;
+          }
+        }
+        if (matchedTypo) continue;
+      }
+
+      // Tier 3b: 驼峰 / 路径边界优先子序列字符级高亮（如 `opc` 高亮 `o`rca`P`rism`C`lient）
+      if (tokLow.length >= 2 && tokLow.length <= 24) {
+        const boundaryPositions = [];
+        let ni = 0;
+        for (let hi = 0; hi < src.length && ni < tokLow.length; hi += 1) {
+          if (srcLow[hi] !== tokLow[ni]) continue;
+          const isBoundary =
+            hi === 0 ||
+            /[\/_\-. :]/.test(src[hi - 1]) ||
+            (src[hi] >= "A" && src[hi] <= "Z" && src[hi - 1] >= "a" && src[hi - 1] <= "z");
+          if (isBoundary || boundaryPositions.at(-1) === hi - 1) {
+            boundaryPositions.push(hi);
+            ni += 1;
+          }
+        }
+        if (ni === tokLow.length) {
+          for (const pos of boundaryPositions) markSpan(pos, pos + 1);
+          continue;
+        }
+        // 普通紧凑有序子序列兜底
+        const subPositions = [];
+        ni = 0;
+        for (let hi = 0; hi < srcLow.length && ni < tokLow.length; hi += 1) {
+          if (srcLow[hi] === tokLow[ni]) {
+            subPositions.push(hi);
+            ni += 1;
+          }
+        }
+        if (
+          ni === tokLow.length &&
+          subPositions[subPositions.length - 1] - subPositions[0] <= tokLow.length * 5 + 8
+        ) {
+          for (const pos of subPositions) markSpan(pos, pos + 1);
+        }
+      }
     }
-    const re = new RegExp(`(${tokens.join("|")})`, "gi");
-    let last = 0;
-    let m;
-    while ((m = re.exec(src)) !== null) {
-      if (m.index > last) el.appendChild(document.createTextNode(src.slice(last, m.index)));
-      const mk = document.createElement("mark");
-      mk.textContent = m[1];
-      el.appendChild(mk);
-      last = m.index + m[0].length;
+
+    let cursor = 0;
+    while (cursor < src.length) {
+      const state = mask[cursor];
+      let end = cursor + 1;
+      while (end < src.length && mask[end] === state) end += 1;
+      const chunk = src.slice(cursor, end);
+      if (state === 1) {
+        const mk = document.createElement("mark");
+        mk.textContent = chunk;
+        el.appendChild(mk);
+      } else {
+        el.appendChild(document.createTextNode(chunk));
+      }
+      cursor = end;
     }
-    if (last < src.length) el.appendChild(document.createTextNode(src.slice(last)));
   }
 
   function buildDefaultOmniQuickItems() {
@@ -23921,7 +24244,7 @@
     gripSpan.innerHTML = `<svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor" aria-hidden="true"><circle cx="3" cy="3" r="1.1"/><circle cx="7" cy="3" r="1.1"/><circle cx="3" cy="7" r="1.1"/><circle cx="7" cy="7" r="1.1"/><circle cx="3" cy="11" r="1.1"/><circle cx="7" cy="11" r="1.1"/></svg>`;
     const lensSpan = document.createElement("span");
     lensSpan.style.display = "inline-flex";
-    lensSpan.style.color = "#60a5fa";
+    lensSpan.style.color = "var(--mhh-muted)";
     lensSpan.innerHTML = buildOmniLensSvg(16);
     const input = document.createElement("input");
     input.type = "text";
@@ -23986,12 +24309,18 @@
     const domRow = document.createElement("div");
     domRow.className = "mhh-omni-domains";
     const domButtons = new Map();
+    const domCountSpans = new Map();
     for (const [domId, zhLbl, enLbl] of OMNI_DOMAINS) {
       const b = document.createElement("button");
       b.type = "button";
       b.className = `mhh-omni-dom-pill${omniActiveDomain === domId ? " is-active" : ""}`;
       b.dataset.omniDomain = domId;
-      b.textContent = L(zhLbl, enLbl);
+      const lblSpan = document.createElement("span");
+      lblSpan.textContent = L(zhLbl, enLbl);
+      const cntSpan = document.createElement("span");
+      cntSpan.className = "mhh-omni-dom-cnt";
+      cntSpan.hidden = true;
+      b.append(lblSpan, cntSpan);
       b.addEventListener("click", () => {
         omniActiveDomain = domId;
         for (const [id, el] of domButtons) el.classList.toggle("is-active", id === domId);
@@ -23999,8 +24328,31 @@
         input.focus();
       });
       domButtons.set(domId, b);
+      domCountSpans.set(domId, cntSpan);
       domRow.appendChild(b);
     }
+    const updateOmniDomainCounts = (countsObj) => {
+      if (!countsObj || typeof countsObj !== "object") {
+        for (const sp of domCountSpans.values()) sp.hidden = true;
+        return;
+      }
+      const mapping = {
+        all: countsObj.all,
+        memory: countsObj.memory,
+        code: countsObj.files ?? countsObj.code,
+        session: countsObj.sessions ?? countsObj.session,
+        "stem-cell": countsObj.evolution ?? countsObj["stem-cell"],
+      };
+      for (const [domId, sp] of domCountSpans.entries()) {
+        const val = Number(mapping[domId]);
+        if (Number.isFinite(val) && val > 0) {
+          sp.textContent = String(val);
+          sp.hidden = false;
+        } else {
+          sp.hidden = true;
+        }
+      }
+    };
 
     const mainGrid = document.createElement("div");
     mainGrid.className = "mhh-omni-main";
@@ -24175,10 +24527,11 @@
       ptitle.className = "mhh-omni-prev-title";
       const showLineInHdr = hit.domain !== "session" && hit.domain !== "stem-cell" && hit.lineNumber > 0;
       const hasTrailingLn = showLineInHdr && String(hit.title || "").endsWith(`:${hit.lineNumber}`);
-      ptitle.textContent = showLineInHdr && !hasTrailingLn ? `${hit.title} : L${hit.lineNumber}` : hit.title;
+      const hdrText = showLineInHdr && !hasTrailingLn ? `${hit.title} : L${hit.lineNumber}` : hit.title;
+      appendHighlightedQueryText(ptitle, hdrText, input.value);
       const ppath = document.createElement("div");
       ppath.className = "mhh-omni-prev-path";
-      ppath.textContent = hit.filePath || hit.subtitle || "";
+      appendHighlightedQueryText(ppath, hit.filePath || hit.subtitle || "", input.value);
       phdr.append(ptitle, ppath);
       prevCol.appendChild(phdr);
 
@@ -24297,14 +24650,27 @@
         body.className = "mhh-omni-item-body";
         const tEl = document.createElement("div");
         tEl.className = "mhh-omni-item-title";
+        const activeQ = String(input.value || "").trim();
+        if (activeQ && idx === 0) {
+          const topBadge = document.createElement("span");
+          topBadge.className = "mhh-omni-rank-top";
+          topBadge.textContent = "TOP";
+          tEl.appendChild(topBadge);
+        }
         const showLineInRow = hit.domain !== "session" && hit.domain !== "stem-cell" && hit.lineNumber > 0;
         const alreadyHasLn = showLineInRow && String(hit.title || "").endsWith(`:${hit.lineNumber}`);
         const dispTitle = showLineInRow && !alreadyHasLn ? `${hit.title}:${hit.lineNumber}` : hit.title.replace(/:1$/, "");
-        appendHighlightedQueryText(tEl, dispTitle, input.value);
+        appendHighlightedQueryText(tEl, dispTitle, activeQ);
         const sEl = document.createElement("div");
         sEl.className = "mhh-omni-item-sub";
-        sEl.textContent = hit.subtitle || hit.projectName || "";
+        appendHighlightedQueryText(sEl, hit.subtitle || hit.projectName || "", activeQ);
         body.append(tEl, sEl);
+        if (activeQ && hit.snippet && String(hit.snippet).trim() && String(hit.snippet).trim() !== dispTitle) {
+          const snipEl = document.createElement("div");
+          snipEl.className = "mhh-omni-item-snip";
+          appendHighlightedQueryText(snipEl, String(hit.snippet).replace(/\s+/g, " ").trim(), activeQ);
+          body.appendChild(snipEl);
+        }
 
         const bdg = document.createElement("span");
         bdg.className = "mhh-omni-badge";
@@ -24383,12 +24749,21 @@
         }
 
         if (!q && omniActiveDomain === "all") {
+          updateOmniDomainCounts(null);
           omniCurrentItems = buildDefaultOmniQuickItems();
           omniSelectedIdx = 0;
           perfPill.textContent = "Rust \u00b7 Ready";
           renderOmniList();
           return;
         }
+
+        if (omniActiveAbortCtrl) {
+          try {
+            omniActiveAbortCtrl.abort();
+          } catch {}
+        }
+        const abortCtrl = new AbortController();
+        omniActiveAbortCtrl = abortCtrl;
 
         try {
           const projectsPayload = hubProjectsMeta
@@ -24423,6 +24798,7 @@
           const resp = await fetch(`${ORIGIN}/omni-search`, {
             method: "POST",
             headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
+            signal: abortCtrl.signal,
             body: JSON.stringify({
               query: q,
               domain: omniActiveDomain,
@@ -24434,19 +24810,24 @@
           const data = resp.ok ? await resp.json() : null;
           if (mySeq !== omniReqSeq) return;
           const elapsedMs = ((Number(data?.elapsedUs) || 420) / 1000).toFixed(2);
-          perfPill.textContent = `${data?.engine === "rust" ? "Rust" : "Engine"} \u00b7 ${elapsedMs}ms`;
+          perfPill.textContent = `${String(data?.engine || "").startsWith("rust") ? "Rust" : "Engine"} \u00b7 ${elapsedMs}ms`;
+          updateOmniDomainCounts(q ? data?.counts : null);
           omniCurrentItems = Array.isArray(data?.hits) ? data.hits : [];
           omniSelectedIdx = 0;
           renderOmniList();
-        } catch {
-          if (mySeq !== omniReqSeq) return;
+        } catch (err) {
+          if (err?.name === "AbortError" || mySeq !== omniReqSeq) return;
           omniCurrentItems = [];
           renderOmniList();
+        } finally {
+          if (omniActiveAbortCtrl === abortCtrl) {
+            omniActiveAbortCtrl = null;
+          }
         }
       };
 
       if (immediate) void runFetch();
-      else omniDebounceTimer = window.setTimeout(() => void runFetch(), 35);
+      else omniDebounceTimer = window.setTimeout(() => void runFetch(), 12);
     };
 
     input.addEventListener("input", () => triggerOmniQuery(input.value, false));

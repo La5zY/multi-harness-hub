@@ -223,6 +223,7 @@ async function showOmniSearchPalette({
   qp.placeholder = "Type anything to jump to a conversation, edited code file, workspace file, project, or action…";
   qp.matchOnDescription = true;
   qp.matchOnDetail = true;
+  qp.sortByLabel = false;
   if (initialQuery) qp.value = initialQuery;
 
   const btnTerminal = { iconPath: new vscode.ThemeIcon("terminal"), tooltip: "Resume in Terminal CLI" };
@@ -485,7 +486,7 @@ async function showOmniSearchPalette({
         const res = await rustBridge.omniSearchAsync({
           query: q,
           domain: "all",
-          limit: 42,
+          limit: 48,
           baseHome,
           projects: omniProjectsPayload,
           sessions: omniSessionsPayload,
@@ -498,20 +499,36 @@ async function showOmniSearchPalette({
           return;
         }
 
-        const memItems = [];
-        const codeItems = [];
-        const sessItems = [];
-        const stemItems = [];
-        for (const h of hits) {
+        // 在匹配摘要中标注命中的关键词片段，使任何类型的结果（对话 / 记忆 / 代码 / 干细胞）在 VS Code 聚焦面板中一目了然
+        const cleanQuery = q.replace(/:(\d+)(?::\d+)?$/, "").trim();
+        const qTokens = cleanQuery.split(/\s+/).filter(Boolean);
+        const emphasizeSnippet = (rawSnip) => {
+          const s = String(rawSnip || "").trim();
+          if (!s || !qTokens.length) return s || undefined;
+          let out = s;
+          for (const tk of qTokens) {
+            if (tk.length < 2) continue;
+            const esc = tk.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            out = out.replace(new RegExp(`(${esc})`, "gi"), "«$1»");
+          }
+          return out;
+        };
+
+        // 严格保持 Rust BM25F + Smith-Waterman + 模糊拼写引擎产出的自上而下相关性降序（score DESC），绝不按固定分桶打乱 Top Hit 排序
+        const rankedItems = [];
+        hits.forEach((h, idx) => {
           const lnTag =
             h.lineNumber > 0 && !String(h.title || "").endsWith(`:${h.lineNumber}`)
               ? `:${h.lineNumber}`
               : "";
+          const topCue = idx === 0 ? "★ Top Match · " : "";
+          const hiDetail = emphasizeSnippet(h.snippet || h.filePath || h.projectPath || "");
+
           if (h.domain === "stem-cell" || h.domain === "stemcell") {
-            stemItems.push({
+            rankedItems.push({
               label: `$(beaker) ${h.title}`,
-              description: `${h.badge || "STEM-CELL"} · ${h.subtitle || h.projectName || "Polyglot Router"}`,
-              detail: h.snippet || h.projectPath || undefined,
+              description: `${topCue}[${h.badge || "STEM-CELL"}] ${h.subtitle || h.projectName || "Polyglot Router"}`,
+              detail: hiDetail,
               alwaysShow: true,
               entryType: "evolutionAudit",
               projectPath: h.projectPath || activeProjPath,
@@ -526,20 +543,20 @@ async function showOmniSearchPalette({
                   projectPath: h.projectPath || "",
                   projectName: h.projectName || "",
                 };
-              memItems.push({
+              rankedItems.push({
                 label: `$(sparkle) ${h.title}`,
-                description: `${h.badge || "MEMORY"} · ${h.subtitle || ""}`,
-                detail: h.snippet || undefined,
+                description: `${topCue}[${h.badge || "MEMORY"}] ${h.subtitle || ""}`,
+                detail: hiDetail,
                 alwaysShow: true,
                 buttons: [btnCollaborate, btnTerminal],
                 entryType: "session",
                 session: memSess,
               });
             } else {
-              memItems.push({
+              rankedItems.push({
                 label: `$(sparkle) ${h.title}${lnTag}`,
-                description: `${h.badge || "MEMORY"} · ${h.subtitle || ""}`,
-                detail: h.snippet || h.filePath || undefined,
+                description: `${topCue}[${h.badge || "MEMORY"}] ${h.subtitle || ""}`,
+                detail: hiDetail,
                 alwaysShow: true,
                 buttons: [btnCollaborate],
                 entryType: "omniFileLine",
@@ -556,10 +573,10 @@ async function showOmniSearchPalette({
                 projectPath: h.projectPath || "",
                 projectName: h.projectName || "",
               };
-            sessItems.push({
+            rankedItems.push({
               label: `${harnessIcon(fullSess.harness)} ${h.title}`,
-              description: `${registry.getLabel(fullSess.harness)}${h.projectName ? " · " + h.projectName : ""}`,
-              detail: h.snippet || undefined,
+              description: `${topCue}[CHAT · ${registry.getLabel(fullSess.harness)}]${h.projectName ? " " + h.projectName : ""}`,
+              detail: hiDetail,
               alwaysShow: true,
               buttons: [btnCollaborate, btnTerminal],
               entryType: "session",
@@ -567,10 +584,10 @@ async function showOmniSearchPalette({
             });
           } else {
             const symTag = h.symbolKind ? `[${h.symbolKind}] ` : "";
-            codeItems.push({
+            rankedItems.push({
               label: `$(file-code) ${symTag}${h.title}${lnTag}`,
-              description: h.subtitle || h.projectName || "Workspace",
-              detail: h.snippet || h.filePath || undefined,
+              description: `${topCue}[${h.badge || "CODE"}] ${h.subtitle || h.projectName || "Workspace"}`,
+              detail: hiDetail,
               alwaysShow: true,
               buttons: [btnCollaborate],
               entryType: "omniFileLine",
@@ -578,41 +595,20 @@ async function showOmniSearchPalette({
               lineNumber: h.lineNumber || 1,
             });
           }
-        }
+        });
 
-        const dynamicGroups = [];
-        const engineHeader = `Rust Local Intelligence (${res?.elapsedUs ? (res.elapsedUs / 1000).toFixed(2) + "ms" : "<1ms"})`;
-        if (memItems.length) {
-          dynamicGroups.push(
-            { label: `Memory & Skills · ${engineHeader}`, kind: vscode.QuickPickItemKind.Separator },
-            ...memItems
-          );
-        }
-        if (codeItems.length) {
-          dynamicGroups.push(
-            { label: `Code & Files (Enter to Jump & Edit) · ${engineHeader}`, kind: vscode.QuickPickItemKind.Separator },
-            ...codeItems
-          );
-        }
-        if (sessItems.length) {
-          dynamicGroups.push(
-            { label: `Agent Conversations (Deep Turn Match)`, kind: vscode.QuickPickItemKind.Separator },
-            ...sessItems
-          );
-        }
-        if (stemItems.length) {
-          dynamicGroups.push(
-            { label: `Stem-Cell Architecture Vitality · ${engineHeader}`, kind: vscode.QuickPickItemKind.Separator },
-            ...stemItems
-          );
-        }
-        qp.items = [...dynamicGroups, ...staticItems];
+        const engineHeader = `Rust Local Intelligence · Ranked by Relevance (${res?.elapsedUs ? (res.elapsedUs / 1000).toFixed(2) + "ms" : "<1ms"} · ${hits.length} matches)`;
+        qp.items = [
+          { label: engineHeader, kind: vscode.QuickPickItemKind.Separator },
+          ...rankedItems,
+          ...staticItems,
+        ];
       } catch {
         if (mySeq === searchSeq) qp.items = staticItems;
       } finally {
         if (mySeq === searchSeq) qp.busy = false;
       }
-    }, 45);
+    }, 16);
   };
 
   if (initialQuery) updateWorkspaceMatches(initialQuery);

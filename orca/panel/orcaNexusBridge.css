@@ -62,8 +62,8 @@ body.orca-host-body[data-hub-skin="adaptive"] {
   --vscode-menu-background: var(--mhh-host-popover, var(--mhh-host-card, #1f242e));
   --vscode-input-background: color-mix(in srgb, var(--mhh-host-fg, #ffffff) 4.5%, transparent);
   --vscode-list-hoverBackground: color-mix(in srgb, var(--mhh-host-fg, #ffffff) 6%, transparent);
-  --vscode-focusBorder: var(--mhh-host-primary, #88a6f0);
-  --vscode-button-background: var(--mhh-host-primary, #88a6f0);
+  --vscode-focusBorder: var(--mhh-host-primary, #e5e7eb);
+  --vscode-button-background: var(--mhh-host-primary, #e5e7eb);
   background-color: var(--mhh-host-sidebar, var(--mhh-host-bg, transparent)) !important;
   color: var(--vscode-foreground);
 }
@@ -76,7 +76,7 @@ body.vscode-light.orca-host-body:not([data-hub-skin="liquid-glass"]) {
   --vscode-editorWidget-background: var(--mhh-host-popover, var(--mhh-host-card, #ffffff));
   --vscode-input-background: color-mix(in srgb, var(--mhh-host-fg, #0f172a) 4%, transparent);
   --vscode-list-hoverBackground: color-mix(in srgb, var(--mhh-host-fg, #0f172a) 5.5%, transparent);
-  --vscode-focusBorder: var(--mhh-host-primary, #2563eb);
+  --vscode-focusBorder: var(--mhh-host-primary, #18181b);
   background-color: var(--mhh-host-sidebar, var(--mhh-host-bg, #ffffff)) !important;
 }
 body.orca-host-body .deck-shell,
@@ -284,10 +284,7 @@ body.vscode-light *::-webkit-scrollbar-thumb:active {
   font-size: 10.5px;
 }
 .orca-proj-trigger:hover {
-  background: rgba(136, 166, 240, 0.15);
-}
-body.vscode-light .orca-proj-trigger:hover {
-  background: rgba(69, 104, 230, 0.1);
+  background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.06));
 }
 
 .orca-oem-wrap {
@@ -425,8 +422,8 @@ body.vscode-light .orca-modal-textarea {
   width: 100%;
   padding: 7px 10px;
   border-radius: 8px;
-  border: 1px solid rgba(136, 166, 240, 0.24);
-  background: rgba(136, 166, 240, 0.08);
+  border: 1px solid var(--vscode-panel-border, rgba(148, 163, 184, 0.2));
+  background: var(--vscode-input-background, rgba(255, 255, 255, 0.04));
   color: inherit;
   text-align: left;
   font-size: 11.8px;
@@ -438,16 +435,8 @@ body.vscode-light .orca-modal-textarea {
   padding-left: 22px;
 }
 .orca-pane-btn:hover {
-  border-color: rgba(136, 166, 240, 0.52);
-  background: rgba(136, 166, 240, 0.16);
-}
-body.vscode-light .orca-pane-btn {
-  border-color: rgba(69, 104, 230, 0.18);
-  background: rgba(69, 104, 230, 0.05);
-}
-body.vscode-light .orca-pane-btn:hover {
-  border-color: rgba(69, 104, 230, 0.42);
-  background: rgba(69, 104, 230, 0.11);
+  border-color: color-mix(in srgb, var(--vscode-focusBorder, currentColor) 38%, transparent);
+  background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.07));
 }
 .orca-pane-left {
   display: inline-flex;
@@ -501,12 +490,8 @@ body.vscode-light .orca-pane-btn:hover {
   background: rgba(148, 163, 184, 0.06);
 }
 .orca-mm-card.is-pinned {
-  border-color: rgba(136, 166, 240, 0.38);
-  background: rgba(136, 166, 240, 0.09);
-}
-body.vscode-light .orca-mm-card.is-pinned {
-  border-color: rgba(69, 104, 230, 0.32);
-  background: rgba(69, 104, 230, 0.065);
+  border-color: color-mix(in srgb, var(--vscode-focusBorder, currentColor) 36%, transparent);
+  background: color-mix(in srgb, var(--vscode-focusBorder, currentColor) 9%, transparent);
 }
 .orca-mm-meta {
   display: flex;
@@ -521,15 +506,12 @@ body.vscode-light .orca-mm-card.is-pinned {
   letter-spacing: 0.04em;
   padding: 1px 6px;
   border-radius: 4px;
-  background: rgba(136, 166, 240, 0.18);
+  background: color-mix(in srgb, var(--vscode-foreground, currentColor) 10%, transparent);
 }
 .orca-mm-pin {
   font-family: var(--vscode-editor-font-family);
   font-size: 9.5px;
-  color: #60a5fa;
-}
-body.vscode-light .orca-mm-pin {
-  color: #2563eb;
+  color: var(--vscode-focusBorder, inherit);
 }
 .orca-mm-text {
   font-size: 11.7px;
@@ -580,28 +562,23 @@ body.vscode-light .orca-modal-input {
   height: 28px;
   padding: 0 11px;
   border-radius: 6.5px;
-  border: 1px solid rgba(136, 166, 240, 0.3);
-  background: rgba(136, 166, 240, 0.11);
+  border: 1px solid var(--vscode-panel-border, rgba(148, 163, 184, 0.24));
+  background: var(--vscode-input-background, rgba(255, 255, 255, 0.05));
   color: inherit;
   font-size: 11.4px;
   font-weight: 580;
   cursor: pointer;
 }
 .orca-mbtn:hover {
-  border-color: rgba(136, 166, 240, 0.54);
-  background: rgba(136, 166, 240, 0.2);
+  border-color: color-mix(in srgb, var(--vscode-focusBorder, currentColor) 44%, transparent);
+  background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.09));
 }
 .orca-mbtn.primary {
-  border-color: rgba(59, 130, 246, 0.56);
-  background: rgba(59, 130, 246, 0.24);
-}
-body.vscode-light .orca-mbtn.primary {
-  border-color: rgba(69, 104, 230, 0.48);
-  background: rgba(69, 104, 230, 0.14);
-  color: #1d4ed8;
+  border-color: color-mix(in srgb, var(--vscode-focusBorder, currentColor) 48%, transparent);
+  background: color-mix(in srgb, var(--vscode-focusBorder, currentColor) 16%, transparent);
 }
 .orca-mbtn.ghost {
-  border-color: rgba(148, 163, 184, 0.24);
+  border-color: var(--vscode-panel-border, rgba(148, 163, 184, 0.24));
   background: transparent;
   opacity: 0.85;
 }
@@ -620,18 +597,12 @@ body.vscode-light .orca-mbtn.primary {
   max-width: 340px;
   padding: 7px 11px;
   border-radius: 8px;
-  border: 1px solid rgba(136, 166, 240, 0.36);
-  background: rgba(20, 24, 32, 0.94);
-  color: #edf2fa;
+  border: 1px solid var(--vscode-panel-border, rgba(148, 163, 184, 0.24));
+  background: var(--vscode-editorWidget-background, #1c1f26);
+  color: var(--vscode-foreground, #edf2fa);
   font-size: 11.4px;
   line-height: 1.38;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
-}
-body.vscode-light .orca-toast {
-  background: rgba(255, 255, 255, 0.96);
-  color: #1b263b;
-  border-color: rgba(74, 96, 148, 0.26);
-  box-shadow: 0 10px 24px rgba(36, 56, 98, 0.14);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34);
 }
 
 .orca-mm-nl-form {

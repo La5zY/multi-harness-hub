@@ -2638,19 +2638,25 @@ async function startEmbeddedOrcaPrism({
         typeof cur.gatewayOrigin === "string" &&
         /^http:\/\/127\.0\.0\.1:\d+$/.test(cur.gatewayOrigin)
       ) {
+        // [ZH] 只要内嵌插件宿主 OS 进程存活（`kill(pid, 0)` 成功），独立守护进程严禁因瞬时 I/O 繁忙（>260ms）抢占网关并热切 ORIGIN，彻底根治运行中会话被切流中断
+        // [EN] Never hijack gateway ownership while embedded-plugin OS PID is alive; only probe ECONNREFUSED with a generous 3000ms timeout
         process.kill(cur.pid, 0);
-        const healthy = await new Promise((resolve) => {
-          const req = http.get(`${cur.gatewayOrigin}/healthz`, { timeout: 260 }, (res) => {
+        const stateProbe = await new Promise((resolve) => {
+          const req = http.get(`${cur.gatewayOrigin}/healthz`, { timeout: 3000 }, (res) => {
             res.resume();
-            resolve(res.statusCode === 200);
+            resolve(res.statusCode === 200 ? "ok" : "bad_status");
           });
           req.on("timeout", () => {
             req.destroy();
-            resolve(false);
+            resolve("busy_alive");
           });
-          req.on("error", () => resolve(false));
+          req.on("error", (err) => {
+            resolve(err && err.code === "ECONNREFUSED" ? "refused" : "transient");
+          });
         });
-        if (healthy) return true;
+        if (stateProbe === "ok" || stateProbe === "busy_alive" || stateProbe === "transient") {
+          return true;
+        }
       }
     } catch {}
     return false;

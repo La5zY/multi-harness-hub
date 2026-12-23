@@ -293,6 +293,52 @@ mod tests {
         assert!(!sg_items.is_empty());
         assert_eq!(sg_items[0].get("sessionId").and_then(|v| v.as_str()), Some("019b-sess-1"));
 
+        // Verify fuzzy matching: 1-edit typo (`subtsack` -> `Substack`), camelCase subsequence (`oeng` -> `omniEngine.js`),
+        // non-contiguous CJK subsequence (`全局收敛` -> `全局搜索统一收敛`), and strict top-to-bottom score DESC ranking
+        let typo_q = format!(
+            r#"{{"query":"subtsack","domain":"all","baseHome":"{}","projects":[{{"name":"demo-hub","path":"{}"}}],"sessions":[]}}"#,
+            tmp.display(),
+            proj.display()
+        );
+        let typo_res = search::execute_omni_search(&typo_q);
+        let typo_items = typo_res.get("items").and_then(|v| v.as_array()).unwrap();
+        assert!(
+            !typo_items.is_empty(),
+            "1-edit typo `subtsack` must recall `Substack` memory record"
+        );
+
+        let subseq_q = format!(
+            r#"{{"query":"oeng","domain":"all","baseHome":"{}","projects":[{{"name":"demo-hub","path":"{}"}}],"sessions":[]}}"#,
+            tmp.display(),
+            proj.display()
+        );
+        let subseq_res = search::execute_omni_search(&subseq_q);
+        let subseq_items = subseq_res.get("items").and_then(|v| v.as_array()).unwrap();
+        assert!(
+            subseq_items
+                .iter()
+                .any(|it| it.get("title").and_then(|v| v.as_str()).unwrap_or("").contains("omniEngine")),
+            "CamelCase subsequence `oeng` must recall `omniEngine.js`"
+        );
+
+        let cjk_fuzzy_q = format!(
+            r#"{{"query":"全局收敛","domain":"all","baseHome":"{}","projects":[{{"name":"demo-hub","path":"{}"}}],"sessions":[{{"id":"s-wave","harness":"antigravity","title":"Friendly Greeting","filePath":"{}"}}]}}"#,
+            tmp.display(),
+            proj.display(),
+            chat_log.display()
+        );
+        let cjk_fuzzy_res = search::execute_omni_search(&cjk_fuzzy_q);
+        let cjk_fuzzy_items = cjk_fuzzy_res.get("items").and_then(|v| v.as_array()).unwrap();
+        assert!(
+            !cjk_fuzzy_items.is_empty(),
+            "Non-contiguous CJK subsequence `全局收敛` must recall `全局搜索统一收敛`"
+        );
+        for pair in cjk_fuzzy_items.windows(2) {
+            let s0 = pair[0].get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let s1 = pair[1].get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            assert!(s0 >= s1, "Omni-Search items must be strictly sorted by relevance score DESC");
+        }
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

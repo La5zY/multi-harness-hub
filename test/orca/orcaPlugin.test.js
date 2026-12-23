@@ -4146,7 +4146,7 @@ test("v2.7.0 multi-vendor synced attachments gallery, Center-Workspace Overview 
   assert.equal(envParsed.prompt, "修复工作区板点击跳回");
   assert.equal(envParsed.continuedFrom, "Coding-Multi-Harness Hub");
   assert.doesNotMatch(clientCode, /mhh-wb-workflow-pill\s*\{/);
-  assert.match(clientCode, /Parallel Demand Lanes/);
+  assert.match(clientCode, /mhh-ti-concurrent-bar/);
 });
 
 test("v2.7.1 3-column spatial alignment, SVG bounds, line-clamp containment, orcaRepoId hierarchy, and fixed-slot Workspace Board safety", () => {
@@ -4767,10 +4767,12 @@ test("v2.8.1 real POSIX flock direct resume, live mid-stream text CoT + plan che
   assert.match(clientSrc, /mhh-tess-flow-line/);
   assert.match(clientSrc, /mhh-tess-s10/);
   assert.match(clientSrc, /mhh-tess-m6/);
+  assert.match(clientSrc, /<span>Mem\.<\/span>/);
+  assert.match(clientSrc, /quietTermBtn\.className = `mhh-ti-quiet-btn is-icon-only/);
   assert.doesNotMatch(clientSrc, /mhh-ti-changes-bar|mhh-orca-overview-popover/);
   assert.match(clientSrc, /mhh-ti-turn-actions/);
   assert.match(clientSrc, /copyBtn\.dataset\.turnAction\s*=\s*"copy"/);
-  assert.match(clientSrc, /type:\s*"prewarmInspectorTurn"/);
+  assert.match(clientSrc, /"prewarmInspectorTurn"/);
   assert.match(clientSrc, /type:\s*"releaseWarmInspectorTurn"/);
   assert.match(workerSrc, /function normalizeInspectorPermissionMode\(/);
 });
@@ -5362,4 +5364,43 @@ test("v2.8.6 global code review: image-only user turns, Rust depth>7 sibling sea
   assert.match(bridgeJsSrc, /mhh:collapseFloatingBriefing/);
   assert.match(bridgeJsSrc, /mhh:briefingPointerActive/);
   assert.match(bridgeJsSrc, /--mhh-host-font-sans/);
+
+  // 9) v2.8.11 Contracts: white-grey organic perforated torn shards (zero rainbow neon) + 100% theme-decoupled non-blue user bubbles & session controls
+  assert.match(prismClientSrc, /--mhh-user-bubble-bg:\s*var\(--accent,/);
+  assert.doesNotMatch(
+    prismClientSrc,
+    /\.mhh-ti-turn\.is-user\s+\.mhh-ti-bubble\s*\{[^}]*rgba\((?:69,\s*104,\s*230|58,\s*86,\s*168)/,
+    "User message bubbles must inherit active theme tokens and never force hardcoded blue gradients"
+  );
+  assert.doesNotMatch(
+    prismClientSrc,
+    /\.mhh-ti-send-btn\s*\{[^}]*#3b66e4/,
+    "Composer send button must adapt to active theme primary/accent tokens instead of hardcoded royal blue"
+  );
+  const vsSidebarJs = fs.readFileSync(path.join(__dirname, "../../media/agentSessionsWebview.js"), "utf8");
+  assert.match(vsSidebarJs, /hubTessFlow_/);
+  assert.match(vsSidebarJs, /hub-tess-s10/);
+  assert.match(vsSidebarJs, /--hub-tess-a0/);
+  assert.match(prismClientSrc, /--mhh-tess-a0:\s*#ffffff/);
+  assert.match(prismClientSrc, /--mhh-tess-a2:\s*#09090b/);
+
+  // 10) v2.8.11 Pillar 1/2/3 Contracts: zero-lag progressive history + hover prefetch, pinned gateway stream isolation,
+  //     concurrent active sessions bar + inline queued turn cards, and 3-tier fuzzy Omni-Search highlighting + strict score DESC ranking
+  assert.match(prismClientSrc, /prefetchOnly:\s*true/);
+  assert.match(prismClientSrc, /INITIAL_SYNC_TURN_WINDOW\s*=\s*18/);
+  assert.match(prismClientSrc, /pinnedOrigin:\s*pinnedGatewayOrigin/);
+  assert.doesNotMatch(
+    prismClientSrc,
+    /window\.setTimeout\(triggerSessionWarmPipePrewarm/,
+    "Opening or focusing a conversation must never auto-spawn background warm CLI processes"
+  );
+  assert.match(prismClientSrc, /id\s*=\s*"mhh-ti-concurrent-bar"/);
+  assert.match(prismClientSrc, /id\s*=\s*"mhh-ti-inline-queue"/);
+  assert.match(prismClientSrc, /mhh-ti-queued-card/);
+  assert.match(prismClientSrc, /function isClientOneEditTypoAscii\(/);
+  assert.match(prismClientSrc, /mhh-omni-item-snip/);
+  assert.match(prismClientSrc, /new AbortController\(\)/);
+  const vsSearchJs = fs.readFileSync(path.join(__dirname, "../../src/services/hudAndSearch.js"), "utf8");
+  assert.match(vsSearchJs, /qp\.sortByLabel\s*=\s*false/);
+  assert.match(vsSearchJs, /Ranked by Relevance/);
 });

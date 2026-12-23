@@ -1269,13 +1269,47 @@ body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
 }
 .pin-dot svg { width: 10px; height: 10px; display: block; }
 .memory-prism-3d {
+  --hub-tess-flow-0: #f8fafc;
+  --hub-tess-flow-1: #cbd5e1;
+  --hub-tess-flow-2: #94a3b8;
+  --hub-tess-a0: #ffffff;
+  --hub-tess-a1: #e2e8f0;
+  --hub-tess-a2: #94a3b8;
+  --hub-tess-b0: #ffffff;
+  --hub-tess-b1: #cbd5e1;
+  --hub-tess-b2: #64748b;
+  --hub-tess-c0: #f1f5f9;
+  --hub-tess-c1: #cbd5e1;
+  --hub-tess-c2: #71717a;
+  --hub-tess-rim: rgba(255, 255, 255, 0.85);
+  --hub-tess-f1: #ffffff;
+  --hub-tess-f2: #e2e8f0;
+  --hub-tess-f3: #cbd5e1;
+  --hub-tess-f4: #a1a1aa;
   overflow: visible;
   transform-style: preserve-3d;
-  filter: drop-shadow(0 0 1.25px rgba(56, 189, 248, 0.62)) drop-shadow(0 0 2.6px rgba(99, 102, 241, 0.28));
+  filter: drop-shadow(0 0 1.45px rgba(255, 255, 255, 0.56)) drop-shadow(0 0 3.4px rgba(203, 213, 225, 0.28));
 }
 body.vscode-light .memory-prism-3d,
 body.vscode-high-contrast-light .memory-prism-3d {
-  filter: drop-shadow(0 0 1.1px rgba(2, 132, 199, 0.48)) drop-shadow(0 0 2.2px rgba(79, 70, 229, 0.26));
+  --hub-tess-flow-0: #09090b;
+  --hub-tess-flow-1: #18181b;
+  --hub-tess-flow-2: #3f3f46;
+  --hub-tess-a0: #3f3f46;
+  --hub-tess-a1: #18181b;
+  --hub-tess-a2: #09090b;
+  --hub-tess-b0: #52525b;
+  --hub-tess-b1: #27272a;
+  --hub-tess-b2: #09090b;
+  --hub-tess-c0: #3f3f46;
+  --hub-tess-c1: #1c1f26;
+  --hub-tess-c2: #09090b;
+  --hub-tess-rim: rgba(9, 9, 11, 0.68);
+  --hub-tess-f1: #09090b;
+  --hub-tess-f2: #18181b;
+  --hub-tess-f3: #27272a;
+  --hub-tess-f4: #3f3f46;
+  filter: drop-shadow(0 0 1.15px rgba(9, 9, 11, 0.36)) drop-shadow(0 0 2.6px rgba(24, 24, 27, 0.18));
 }
 .hub-tess-flow-line { stroke-dasharray: 5.5 9.5; opacity: 0.64; animation: hub-tess-stream 2.1s linear infinite; }
 .hub-tess-flow-line-alt { stroke-dasharray: 4 10; opacity: 0.46; animation: hub-tess-stream-alt 2.8s linear infinite; }

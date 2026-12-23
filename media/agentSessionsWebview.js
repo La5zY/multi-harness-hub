@@ -16,43 +16,43 @@
       `<svg class="memory-prism-3d" viewBox="0 0 24 24" fill="none" aria-hidden="true">` +
       `<defs>` +
       `<linearGradient id="hubTessFlow_${uid}" x1="2" y1="20" x2="22" y2="3" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.72"/>` +
-      `<stop offset="50%" stop-color="#38bdf8" stop-opacity="0.92"/>` +
-      `<stop offset="100%" stop-color="#a78bfa" stop-opacity="0.76"/>` +
+      `<stop offset="0%" style="stop-color:var(--hub-tess-flow-0, #f8fafc)" stop-opacity="0.72"/>` +
+      `<stop offset="50%" style="stop-color:var(--hub-tess-flow-1, #cbd5e1)" stop-opacity="0.92"/>` +
+      `<stop offset="100%" style="stop-color:var(--hub-tess-flow-2, #94a3b8)" stop-opacity="0.76"/>` +
       `</linearGradient>` +
       `<linearGradient id="hubTessA_${uid}" x1="5" y1="4" x2="12" y2="12" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#f0f9ff"/><stop offset="48%" stop-color="#67e8f9"/><stop offset="100%" stop-color="#0284c7"/>` +
+      `<stop offset="0%" style="stop-color:var(--hub-tess-a0, #ffffff)"/><stop offset="48%" style="stop-color:var(--hub-tess-a1, #e2e8f0)"/><stop offset="100%" style="stop-color:var(--hub-tess-a2, #94a3b8)"/>` +
       `</linearGradient>` +
       `<linearGradient id="hubTessB_${uid}" x1="12" y1="2" x2="21" y2="11" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#ffffff"/><stop offset="45%" stop-color="#7dd3fc"/><stop offset="100%" stop-color="#6366f1"/>` +
+      `<stop offset="0%" style="stop-color:var(--hub-tess-b0, #ffffff)"/><stop offset="45%" style="stop-color:var(--hub-tess-b1, #cbd5e1)"/><stop offset="100%" style="stop-color:var(--hub-tess-b2, #64748b)"/>` +
       `</linearGradient>` +
       `<linearGradient id="hubTessC_${uid}" x1="3" y1="13" x2="18" y2="21" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#99f6e4"/><stop offset="50%" stop-color="#22d3ee"/><stop offset="100%" stop-color="#8b5cf6"/>` +
+      `<stop offset="0%" style="stop-color:var(--hub-tess-c0, #f1f5f9)"/><stop offset="50%" style="stop-color:var(--hub-tess-c1, #cbd5e1)"/><stop offset="100%" style="stop-color:var(--hub-tess-c2, #71717a)"/>` +
       `</linearGradient>` +
       `</defs>` +
       `<path class="hub-tess-flow-line" d="M2.2 19.4C7.2 18.2 8.4 7.2 12.8 11.6C16.4 15.2 17.8 6.2 21.8 3.4" stroke="url(#hubTessFlow_${uid})" stroke-width="0.68" stroke-linecap="round"/>` +
       `<path class="hub-tess-flow-line-alt" d="M3.6 8.4C8.8 5.8 14.6 18.2 20.4 14.6" stroke="url(#hubTessFlow_${uid})" stroke-width="0.5" stroke-linecap="round"/>` +
       `<g class="memory-prism-core">` +
-      `<polygon class="hub-tess-s1" points="6.4,8.2 10.7,6.2 8.7,8.9" fill="url(#hubTessA_${uid})" stroke="#e0f2fe" stroke-width="0.22" stroke-linejoin="round"/>` +
-      `<polygon class="hub-tess-s2" points="13.8,6.5 17.6,9.4 14.5,9.3" fill="url(#hubTessB_${uid})" stroke="#e0f2fe" stroke-width="0.22" stroke-linejoin="round"/>` +
-      `<polygon class="hub-tess-s3" points="15.3,12.7 17.3,16.7 14.1,14.5" fill="url(#hubTessC_${uid})" stroke="#c7d2fe" stroke-width="0.22" stroke-linejoin="round"/>` +
-      `<polygon class="hub-tess-s4" points="6.5,13.8 10.0,15.6 7.3,17.2" fill="url(#hubTessA_${uid})" stroke="#a5f3fc" stroke-width="0.22" stroke-linejoin="round"/>` +
-      `<polygon class="hub-tess-s5" points="10.6,11.1 13.5,10.1 12.0,12.4" fill="#f0f9ff"/>` +
+      `<polygon class="hub-tess-s1" points="6.4,8.2 10.7,6.2 8.7,8.9" fill="url(#hubTessA_${uid})" style="stroke:var(--hub-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="hub-tess-s2" points="13.8,6.5 17.6,9.4 14.5,9.3" fill="url(#hubTessB_${uid})" style="stroke:var(--hub-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="hub-tess-s3" points="15.3,12.7 17.3,16.7 14.1,14.5" fill="url(#hubTessC_${uid})" style="stroke:var(--hub-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="hub-tess-s4" points="6.5,13.8 10.0,15.6 7.3,17.2" fill="url(#hubTessA_${uid})" style="stroke:var(--hub-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="hub-tess-s5" points="10.6,11.1 13.5,10.1 12.0,12.4" style="fill:var(--hub-tess-f1, #ffffff)"/>` +
       `</g>` +
       `<g class="hub-tess-plume">` +
-      `<polygon class="hub-tess-s6" points="16.8,2.8 21.3,1.5 18.4,5.1" fill="url(#hubTessB_${uid})" stroke="#ffffff" stroke-width="0.2" stroke-linejoin="round"/>` +
+      `<polygon class="hub-tess-s6" points="16.8,2.8 21.3,1.5 18.4,5.1" fill="url(#hubTessB_${uid})" style="stroke:var(--hub-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.2" stroke-linejoin="round"/>` +
       `<polygon class="hub-tess-s7" points="19.2,6.8 22.7,5.8 20.6,8.7" fill="url(#hubTessA_${uid})"/>` +
-      `<polygon class="hub-tess-s8" points="10.1,1.5 13.5,2.8 11.0,4.1" fill="#bae6fd"/>` +
-      `<polygon class="hub-tess-s9" points="2.7,18.9 7.0,17.2 4.8,20.7" fill="url(#hubTessC_${uid})" stroke="#a5f3fc" stroke-width="0.2" stroke-linejoin="round"/>` +
+      `<polygon class="hub-tess-s8" points="10.1,1.5 13.5,2.8 11.0,4.1" style="fill:var(--hub-tess-f2, #e2e8f0)"/>` +
+      `<polygon class="hub-tess-s9" points="2.7,18.9 7.0,17.2 4.8,20.7" fill="url(#hubTessC_${uid})" style="stroke:var(--hub-tess-rim, rgba(255,255,255,0.85))" stroke-width="0.2" stroke-linejoin="round"/>` +
       `<polygon class="hub-tess-s10" points="1.5,14.2 5.0,13.2 3.3,15.9" fill="url(#hubTessC_${uid})"/>` +
       `</g>` +
       `<g class="memory-prism-shards">` +
-      `<polygon class="hub-tess-m1" points="21.3,3.7 23.3,4.3 21.9,5.7" fill="#ffffff"/>` +
-      `<polygon class="hub-tess-m2" points="3.1,4.8 5.4,4.0 4.3,6.1" fill="#67e8f9"/>` +
-      `<polygon class="hub-tess-m3" points="1.3,9.6 3.6,8.8 2.5,10.9" fill="#a5f3fc"/>` +
-      `<polygon class="hub-tess-m4" points="16.2,18.6 18.6,19.4 16.9,21.0" fill="#c4b5fd"/>` +
-      `<polygon class="hub-tess-m5" points="10.3,20.2 12.7,21.1 11.1,22.5" fill="#5eead4"/>` +
-      `<polygon class="hub-tess-m6" points="20.1,11.8 22.3,12.6 20.7,14.0" fill="#a78bfa"/>` +
+      `<polygon class="hub-tess-m1" points="21.3,3.7 23.3,4.3 21.9,5.7" style="fill:var(--hub-tess-f1, #ffffff)"/>` +
+      `<polygon class="hub-tess-m2" points="3.1,4.8 5.4,4.0 4.3,6.1" style="fill:var(--hub-tess-f2, #e2e8f0)"/>` +
+      `<polygon class="hub-tess-m3" points="1.3,9.6 3.6,8.8 2.5,10.9" style="fill:var(--hub-tess-f3, #cbd5e1)"/>` +
+      `<polygon class="hub-tess-m4" points="16.2,18.6 18.6,19.4 16.9,21.0" style="fill:var(--hub-tess-f4, #a1a1aa)"/>` +
+      `<polygon class="hub-tess-m5" points="10.3,20.2 12.7,21.1 11.1,22.5" style="fill:var(--hub-tess-f3, #cbd5e1)"/>` +
+      `<polygon class="hub-tess-m6" points="20.1,11.8 22.3,12.6 20.7,14.0" style="fill:var(--hub-tess-f4, #a1a1aa)"/>` +
       `</g>` +
       `</svg>`
     );

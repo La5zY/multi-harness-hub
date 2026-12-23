@@ -31,14 +31,14 @@ const { isNoiseFilePath, disambiguateSessionFileEntries } = require("../../src/c
 const { HOME, normalizePath, isStrictSubpath } = require("../../src/core/workspacePaths");
 
 const MAX_TAIL_BYTES = 4 * 1024 * 1024;
-const MAX_FULL_HYDRATE_BYTES = 24 * 1024 * 1024;
+const MAX_FULL_HYDRATE_BYTES = 4 * 1024 * 1024;
 const MAX_THOUGHT_CHARS = 4200;
 const MAX_THOUGHTS_PER_TURN = 24;
 const MAX_TOOLS_PER_TURN = 64;
 const MAX_HISTORY_TURNS = 80;
-const PAYLOAD_MEMO_LIMIT = 8;
-const VERIFIED_FILES_MEMO_LIMIT = 128;
-const VERIFIED_FILES_TTL_MS = 5000;
+const PAYLOAD_MEMO_LIMIT = 36;
+const VERIFIED_FILES_MEMO_LIMIT = 192;
+const VERIFIED_FILES_TTL_MS = 30000;
 const payloadMemoByStatKey = new Map();
 const verifiedFilesMemo = new Map();
 
@@ -527,11 +527,19 @@ function hydrateTruncatedAntigravitySteps(compactFilePath, turns) {
 
   const lines = rawFull.split(/\r?\n/);
   if (fullClipped && lines.length > 1) lines.shift();
+  const stepIdxFastRe = /"step_index"\s*:\s*(\d+)/;
 
   for (const line of lines) {
     if (neededBodySteps.size === 0 && neededThoughtSteps.size === 0) break;
+    if (!line.includes('"step_index"')) continue;
+    const idxMatch = stepIdxFastRe.exec(line);
+    if (!idxMatch) continue;
+    const candidateIdx = Number(idxMatch[1]);
+    if (!neededBodySteps.has(candidateIdx) && !neededThoughtSteps.has(candidateIdx)) {
+      continue;
+    }
     const trimmed = line.trim();
-    if (!trimmed.startsWith("{") || !trimmed.includes('"step_index"')) continue;
+    if (!trimmed.startsWith("{")) continue;
     let rec;
     try {
       rec = JSON.parse(trimmed);
@@ -1346,6 +1354,7 @@ function collectVerifiedSessionFiles(session, projectPath = "") {
     return cached.files;
   }
   const seen = new Set();
+  const rawPathSeen = new Set();
   const candidates = [];
   let canonicalProj = "";
   if (projectPath) {
@@ -1357,9 +1366,12 @@ function collectVerifiedSessionFiles(session, projectPath = "") {
   }
 
   for (const f of rawFiles) {
+    if (rawPathSeen.size >= 120) break;
     if (f && typeof f === "object" && (f.isDir || f.isDirectory)) continue;
     const absPath = typeof f === "string" ? f : f?.path ? String(f.path) : "";
     if (!absPath || !path.isAbsolute(absPath)) continue;
+    if (rawPathSeen.has(absPath)) continue;
+    rawPathSeen.add(absPath);
     let realAbs = "";
     let st = null;
     try {

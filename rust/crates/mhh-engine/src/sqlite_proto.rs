@@ -789,35 +789,84 @@ pub fn search_orca_ai_vault_full_messages(
         }
     }
 
-    // 2) CJK 中文子串补充检索（FTS5 `unicode61` 按空格切分连续汉字串，使用参数化 LIKE 保证任意中文词组 100% 精准召回全量历史消息）
+    // 2) CJK 中文与跨词非连续模糊子串补充检索（FTS5 `unicode61` 按空格切分连续汉字串；
+    //    先用多段通配 `%seg1%seg2%` 支持非连续关键词如「历史 卡顿」「全局 高亮」，再按双字组兜底召回全量历史消息）
     let clean_sub = substring_fallback.trim();
-    if matches.len() < 24 && clean_sub.chars().count() >= 2 {
-        let like_pat = format!("%{}%", clean_sub.replace('%', "").replace('_', ""));
-        if let Some(stmt) = StmtGuard::prepare(
-            &db,
-            "SELECT s.agent, s.session_id, \
-                    CASE WHEN f.user_text LIKE ?1 THEN f.user_text \
-                         WHEN f.assistant_text LIKE ?1 THEN f.assistant_text \
-                         ELSE COALESCE(f.tool_text, '') || ' ' || COALESCE(f.identifiers, '') END \
-             FROM messages_fts_content c \
-             JOIN messages m ON m.id = c.id \
-             JOIN sessions s ON s.id = m.session_row_id \
-             JOIN messages_fts f ON f.rowid = c.id \
-             WHERE c.c0 LIKE ?1 OR c.c1 LIKE ?1 OR c.c3 LIKE ?1 \
-             ORDER BY c.id DESC LIMIT 80",
-        ) {
-            if stmt.bind_str(1, &like_pat) {
-                unsafe {
-                    while sqlite3_step(stmt.ptr) == SQLITE_ROW {
-                        let h = normalize_vault_agent(&stmt.col_str(0));
-                        let sid = stmt.col_str(1);
-                        let txt = stmt.col_str(2);
-                        if !h.is_empty() && !sid.is_empty() && !txt.trim().is_empty() {
-                            matches.push(OrcaVaultMessageMatch {
-                                harness: h.to_string(),
-                                session_id: sid,
-                                matched_text: txt,
-                            });
+    if matches.len() < 32 && clean_sub.chars().count() >= 1 {
+        let mut pushed_keys: std::collections::BTreeSet<(String, String)> = matches
+            .iter()
+            .map(|m| (m.harness.clone(), m.session_id.clone()))
+            .collect();
+
+        let segs: Vec<String> = clean_sub
+            .split_whitespace()
+            .map(|s| s.replace('%', "").replace('_', ""))
+            .filter(|s| !s.is_empty())
+            .take(5)
+            .collect();
+
+        let mut candidate_patterns: Vec<String> = Vec::new();
+        if !segs.is_empty() {
+            candidate_patterns.push(format!("%{}%", segs.join("%")));
+        }
+        // 若输入是无空格的非连续中文缩写（如「全局高亮」匹配「全局搜索…高亮」），补充首尾双字跨距通配 `%全局%高亮%`
+        let cjk_only: Vec<char> = clean_sub
+            .chars()
+            .filter(|ch| {
+                let u = *ch as u32;
+                (0x4E00..=0x9FFF).contains(&u)
+                    || (0x3400..=0x4DBF).contains(&u)
+                    || (0xF900..=0xFAFF).contains(&u)
+            })
+            .collect();
+        if cjk_only.len() >= 3 && cjk_only.len() <= 10 {
+            let head: String = cjk_only[..2].iter().collect();
+            let tail: String = cjk_only[cjk_only.len() - 2..].iter().collect();
+            let span_pat = format!("%{}%{}%", head, tail);
+            if !candidate_patterns.contains(&span_pat) {
+                candidate_patterns.push(span_pat);
+            }
+        } else if cjk_only.len() == 2 {
+            let flex_pat = format!("%{}%{}%", cjk_only[0], cjk_only[1]);
+            if !candidate_patterns.contains(&flex_pat) {
+                candidate_patterns.push(flex_pat);
+            }
+        }
+
+        for pat in candidate_patterns {
+            if matches.len() >= 48 {
+                break;
+            }
+            if let Some(stmt) = StmtGuard::prepare(
+                &db,
+                "SELECT s.agent, s.session_id, \
+                        CASE WHEN f.user_text LIKE ?1 THEN f.user_text \
+                             WHEN f.assistant_text LIKE ?1 THEN f.assistant_text \
+                             ELSE COALESCE(f.tool_text, '') || ' ' || COALESCE(f.identifiers, '') END \
+                 FROM messages_fts_content c \
+                 JOIN messages m ON m.id = c.id \
+                 JOIN sessions s ON s.id = m.session_row_id \
+                 JOIN messages_fts f ON f.rowid = c.id \
+                 WHERE c.c0 LIKE ?1 OR c.c1 LIKE ?1 OR c.c3 LIKE ?1 \
+                 ORDER BY c.id DESC LIMIT 64",
+            ) {
+                if stmt.bind_str(1, &pat) {
+                    unsafe {
+                        while sqlite3_step(stmt.ptr) == SQLITE_ROW {
+                            let h = normalize_vault_agent(&stmt.col_str(0));
+                            let sid = stmt.col_str(1);
+                            let txt = stmt.col_str(2);
+                            if !h.is_empty()
+                                && !sid.is_empty()
+                                && !txt.trim().is_empty()
+                                && pushed_keys.insert((h.to_string(), sid.clone()))
+                            {
+                                matches.push(OrcaVaultMessageMatch {
+                                    harness: h.to_string(),
+                                    session_id: sid,
+                                    matched_text: txt,
+                                });
+                            }
                         }
                     }
                 }
