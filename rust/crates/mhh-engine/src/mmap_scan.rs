@@ -1,7 +1,7 @@
 //! [ZH] POSIX `mmap` 零拷贝大文件首尾切片、增量目录脉冲与 640B 栈缓冲内部子代理高速扫描器
 //! [EN] Zero-copy POSIX `mmap` head/tail slicer, directory pulse scanner & stack-buffered subagent prefix detector.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -9,6 +9,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+use crate::json::{parse_json, JsonValue};
 use crate::sqlite_proto::collect_subagent_prefixes_from_summaries_db;
 
 const PROT_READ: i32 = 0x01;
@@ -431,4 +432,111 @@ pub fn compute_ecosystem_fs_pulse(base_home: &Path) -> String {
         }
     }
     format!("{:016x}", acc)
+}
+
+fn extract_step_index_fast(line: &str) -> Option<i64> {
+    let pos = line.find("\"step_index\"")?;
+    let after = &line[pos + "\"step_index\"".len()..];
+    let colon = after.find(':')?;
+    let digits_part = after[colon + 1..].trim_start();
+    let len = digits_part
+        .bytes()
+        .take_while(|b| b.is_ascii_digit() || *b == b'-')
+        .count();
+    if len == 0 {
+        return None;
+    }
+    digits_part[..len].parse::<i64>().ok()
+}
+
+/// [ZH] 零分行堆分配扫描 `transcript_full.jsonl` 尾部窗口，按 `wanted_indices` 精准补全截断的 `content` / `thinking` / `media`（避免 V8 4MB 字符串 split 产生 ~14MB 临时垃圾）
+/// [EN] Zero-line-array-allocation scanner for `transcript_full.jsonl` to hydrate truncated Antigravity steps by `step_index`.
+pub fn hydrate_truncated_steps_from_full_jsonl(
+    full_path: &Path,
+    max_bytes: usize,
+    wanted_indices: &[i64],
+) -> JsonValue {
+    if wanted_indices.is_empty() || max_bytes == 0 {
+        return JsonValue::Object(BTreeMap::new());
+    }
+    let Some((file, meta)) = open_regular_nonblocking(full_path) else {
+        return JsonValue::Object(BTreeMap::new());
+    };
+    let size = meta.len() as usize;
+    if size == 0 {
+        return JsonValue::Object(BTreeMap::new());
+    }
+    let clipped = size > max_bytes;
+    let raw = if size > 2 * 1024 * 1024 {
+        if let Some(guard) = MmapGuard::map_file(&file, size) {
+            let bytes = guard.as_slice();
+            let start = size.saturating_sub(max_bytes);
+            String::from_utf8_lossy(&bytes[start..size]).into_owned()
+        } else {
+            mmap_read_tail_utf8(full_path, max_bytes)
+        }
+    } else {
+        mmap_read_tail_utf8(full_path, max_bytes)
+    };
+    if raw.is_empty() {
+        return JsonValue::Object(BTreeMap::new());
+    }
+
+    let mut remaining: BTreeSet<i64> = wanted_indices.iter().copied().collect();
+    let mut found = BTreeMap::new();
+    let mut lines_iter = raw.lines();
+    if clipped {
+        let _ = lines_iter.next();
+    }
+
+    for line in lines_iter {
+        if remaining.is_empty() {
+            break;
+        }
+        let Some(step_idx) = extract_step_index_fast(line) else {
+            continue;
+        };
+        if !remaining.contains(&step_idx) {
+            continue;
+        }
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(rec) = parse_json(trimmed) else {
+            continue;
+        };
+        if rec.get("step_index").and_then(|v| v.as_i64()) != Some(step_idx) {
+            continue;
+        }
+        let mut entry = BTreeMap::new();
+        if let Some(c) = rec.get("content").and_then(|v| v.as_str()) {
+            if !c.trim().is_empty() {
+                entry.insert("content".to_string(), JsonValue::Str(c.to_string()));
+            }
+        }
+        let thought = rec
+            .get("thinking")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                rec.get("thought")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            });
+        if let Some(th) = thought {
+            entry.insert("thinking".to_string(), JsonValue::Str(th.trim().to_string()));
+        }
+        if let Some(media) = rec.get("media").and_then(|v| v.as_array()) {
+            if !media.is_empty() {
+                entry.insert("media".to_string(), JsonValue::Array(media.to_vec()));
+            }
+        }
+        if !entry.is_empty() {
+            found.insert(step_idx.to_string(), JsonValue::Object(entry));
+            remaining.remove(&step_idx);
+        }
+    }
+
+    JsonValue::Object(found)
 }

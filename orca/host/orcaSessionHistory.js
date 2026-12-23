@@ -514,6 +514,44 @@ function hydrateTruncatedAntigravitySteps(compactFilePath, turns) {
     return;
   }
 
+  // Primary Cutover: 优先调用 Rust `mmap` 零分行分配原位字节扫描器（避免 V8 读入 4MB 字符串再 split 产生 ~14MB 堆垃圾）
+  const wantedIndices = [...new Set([...neededBodySteps.keys(), ...neededThoughtSteps.keys()])];
+  const nativeHydrated = rustBridge.hydrateTruncatedAgySteps(
+    fullCandidate,
+    MAX_FULL_HYDRATE_BYTES,
+    wantedIndices
+  );
+  if (nativeHydrated && typeof nativeHydrated === "object") {
+    for (const [k, rec] of Object.entries(nativeHydrated)) {
+      const stepIdx = Number(k);
+      if (!Number.isInteger(stepIdx) || !rec || typeof rec !== "object") continue;
+      const bodyTarget = neededBodySteps.get(stepIdx);
+      if (bodyTarget && typeof rec.content === "string" && rec.content.trim()) {
+        if (bodyTarget.role === "user") {
+          bodyTarget.body = cleanConversationUserTurn(rec.content);
+          const fullAtts = extractTurnAttachmentsFromRecord("antigravity", rec, rec.content);
+          if (fullAtts.length > (bodyTarget.attachments?.length || 0)) {
+            bodyTarget.attachments = fullAtts;
+          }
+        } else {
+          bodyTarget.body = rec.content.trim();
+        }
+        neededBodySteps.delete(stepIdx);
+      }
+      const thoughtTarget = neededThoughtSteps.get(stepIdx);
+      if (
+        thoughtTarget &&
+        typeof rec.thinking === "string" &&
+        rec.thinking.trim() &&
+        Array.isArray(thoughtTarget.turn.thoughts)
+      ) {
+        thoughtTarget.turn.thoughts[thoughtTarget.idx] = clipThoughtText(rec.thinking);
+        neededThoughtSteps.delete(stepIdx);
+      }
+    }
+    return;
+  }
+
   let rawFull = "";
   let fullClipped = false;
   try {

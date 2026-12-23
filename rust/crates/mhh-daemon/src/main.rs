@@ -18,8 +18,8 @@ use mhh_engine::diff::{diff_line_arrays_to_json, extract_zip_xml_entries};
 use mhh_engine::evolution::analyze_project_evolution;
 use mhh_engine::json::{parse_json, JsonValue};
 use mhh_engine::mmap_scan::{
-    collect_subagent_prefixes, compute_ecosystem_fs_pulse, mmap_read_head_tail_utf8,
-    mmap_read_tail_utf8,
+    collect_subagent_prefixes, compute_ecosystem_fs_pulse,
+    hydrate_truncated_steps_from_full_jsonl, mmap_read_head_tail_utf8, mmap_read_tail_utf8,
 };
 use mhh_engine::ontology::{
     inspect_agy_db_first_user_turn, read_orca_domain_session_turns, read_orca_domain_sessions,
@@ -30,13 +30,26 @@ use mhh_engine::prompt_queue::{
 };
 use mhh_engine::search::execute_omni_search;
 use mhh_engine::sqlite_proto::decode_antigravity_sqlite_steps;
+use mhh_engine::turn_supervisor::{
+    find_live_turn_state, list_live_turn_states, read_live_turn_state, run_turn_job_file_blocking,
+    TurnSupervisorRegistry,
+};
+
+const SIGTERM_NUM: i32 = 15;
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
 use mhh_engine::ENGINE_VERSION;
 
 const LOCK_EX: i32 = 0x02;
 const LOCK_NB: i32 = 0x04;
+const SIGHUP_NUM: i32 = 1;
+const SIGPIPE_NUM: i32 = 13;
+const SIG_IGN_FN: usize = 1;
 
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
+    fn signal(sig: i32, handler: usize) -> usize;
 }
 
 struct DaemonState {
@@ -48,6 +61,8 @@ struct DaemonState {
     ring_cache: Mutex<BoundedByteCache<String, String>>,
     // 串行化跨 IDE SQLite 对齐写事务，彻底消除 VS Code 与 Orca 并发调用导致的 SQLITE_BUSY 争用
     reconcile_mutex: Mutex<()>,
+    // 常驻轻量级原生线程级对话轮次督导器（替代每轮 75MB 的独立 Node V8 子进程）
+    turn_registry: Arc<TurnSupervisorRegistry>,
 }
 
 impl DaemonState {
@@ -59,6 +74,7 @@ impl DaemonState {
             total_requests: AtomicU64::new(0),
             ring_cache: Mutex::new(BoundedByteCache::new(48, 768 * 1024)),
             reconcile_mutex: Mutex::new(()),
+            turn_registry: Arc::new(TurnSupervisorRegistry::new()),
         }
     }
 }
@@ -142,6 +158,10 @@ fn handle_rpc_request(state: &DaemonState, req: &JsonValue) -> Result<JsonValue,
             m.insert(
                 "cacheBytes".to_string(),
                 JsonValue::Number(cache_bytes as f64),
+            );
+            m.insert(
+                "activeTurns".to_string(),
+                JsonValue::Number(state.turn_registry.active_turns() as f64),
             );
             Ok(JsonValue::Object(m))
         }
@@ -383,6 +403,100 @@ fn handle_rpc_request(state: &DaemonState, req: &JsonValue) -> Result<JsonValue,
             m.insert("held".to_string(), JsonValue::Bool(held));
             Ok(JsonValue::Object(m))
         }
+        "hydrate_agy_full_steps" => {
+            let full_path = params
+                .and_then(|p| p.get("path"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing params.path".to_string())?;
+            let max_bytes = params
+                .and_then(|p| p.get("maxBytes"))
+                .and_then(|v| v.as_usize())
+                .unwrap_or(4 * 1024 * 1024);
+            let wanted: Vec<i64> = params
+                .and_then(|p| p.get("wantedIndices"))
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+                .unwrap_or_default();
+            Ok(hydrate_truncated_steps_from_full_jsonl(
+                Path::new(full_path),
+                max_bytes,
+                &wanted,
+            ))
+        }
+        "turn_start" => {
+            let p = params.ok_or_else(|| "Missing params for turn_start".to_string())?;
+            let job_val = if let Some(j) = p.get("job") {
+                j.clone()
+            } else {
+                p.clone()
+            };
+            state.turn_registry.start_turn(job_val, &state.base_home)
+        }
+        "turn_read" => {
+            let home_override = params
+                .and_then(|p| p.get("baseHome"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| state.base_home.clone());
+            let req_id = params
+                .and_then(|p| p.get("requestId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Ok(read_live_turn_state(req_id, &home_override).unwrap_or(JsonValue::Null))
+        }
+        "turn_find" | "turn_poll" => {
+            let home_override = params
+                .and_then(|p| p.get("baseHome"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| state.base_home.clone());
+            let req_id = params
+                .and_then(|p| p.get("requestId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let sess_key = params
+                .and_then(|p| p.get("sessionKey"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Ok(find_live_turn_state(req_id, sess_key, &home_override).unwrap_or(JsonValue::Null))
+        }
+        "turn_list" => {
+            let home_override = params
+                .and_then(|p| p.get("baseHome"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| state.base_home.clone());
+            let recent_ms = params
+                .and_then(|p| p.get("includeRecentDoneMs"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(180_000);
+            Ok(JsonValue::Array(list_live_turn_states(
+                &home_override,
+                recent_ms,
+            )))
+        }
+        "turn_abort" => {
+            let home_override = params
+                .and_then(|p| p.get("baseHome"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| state.base_home.clone());
+            let req_id = params
+                .and_then(|p| p.get("requestId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let sess_key = params
+                .and_then(|p| p.get("sessionKey"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Ok(state
+                .turn_registry
+                .abort_turns(req_id, sess_key, &home_override))
+        }
         _ => Err(format!("Unknown RPC method: {}", method)),
     }
 }
@@ -448,6 +562,10 @@ fn serve_client(stream: UnixStream, state: Arc<DaemonState>) {
 }
 
 fn run_daemon(sock_path: PathBuf, base_home: PathBuf) -> i32 {
+    unsafe {
+        let _ = signal(SIGHUP_NUM, SIG_IGN_FN);
+        let _ = signal(SIGPIPE_NUM, SIG_IGN_FN);
+    }
     let run_dir = sock_path
         .parent()
         .map(Path::to_path_buf)
@@ -507,11 +625,16 @@ fn run_daemon(sock_path: PathBuf, base_home: PathBuf) -> i32 {
     0
 }
 
-fn query_once(sock_path: &Path, method: &str) -> Result<String, String> {
+fn query_with_params(sock_path: &Path, method: &str, params: JsonValue) -> Result<String, String> {
     let mut stream = UnixStream::connect(sock_path)
         .map_err(|e| format!("Daemon not reachable at {}: {}", sock_path.display(), e))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let req = format!("{{\"id\":1,\"method\":\"{}\",\"params\":{{}}}}\n", method);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(6)));
+    let mut req_map = BTreeMap::new();
+    req_map.insert("id".to_string(), JsonValue::Number(1.0));
+    req_map.insert("method".to_string(), JsonValue::Str(method.to_string()));
+    req_map.insert("params".to_string(), params);
+    let mut req = JsonValue::Object(req_map).to_json_string();
+    req.push('\n');
     stream
         .write_all(req.as_bytes())
         .map_err(|e| e.to_string())?;
@@ -519,6 +642,43 @@ fn query_once(sock_path: &Path, method: &str) -> Result<String, String> {
     let mut resp = String::new();
     reader.read_line(&mut resp).map_err(|e| e.to_string())?;
     Ok(resp.trim().to_string())
+}
+
+fn query_once(sock_path: &Path, method: &str) -> Result<String, String> {
+    query_with_params(sock_path, method, JsonValue::Object(BTreeMap::new()))
+}
+
+fn spawn_background_daemon_self(sock_path: &Path, base_home: &Path) -> bool {
+    use std::os::unix::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    if let Some(parent) = sock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let spawned = Command::new(exe)
+        .arg("daemon")
+        .arg("--home")
+        .arg(base_home)
+        .arg("--socket")
+        .arg(sock_path)
+        .env("MHH_HOME", base_home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    if spawned.is_err() {
+        return false;
+    }
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < deadline {
+        if query_once(sock_path, "ping").is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(18));
+    }
+    false
 }
 
 fn run_mcp_bridge(delegate_script: Option<PathBuf>) -> i32 {
@@ -580,10 +740,44 @@ fn main() {
         return;
     }
 
+    if subcmd == "run-turn" {
+        unsafe {
+            let _ = signal(SIGHUP_NUM, SIG_IGN_FN);
+            let _ = signal(SIGPIPE_NUM, SIG_IGN_FN);
+        }
+        let job_arg = args.get(1).map(|s| s.as_str()).unwrap_or("");
+        if job_arg.is_empty() {
+            std::process::exit(1);
+        }
+        let mut turn_home = default_home_dir();
+        let mut k = 2usize;
+        while k < args.len() {
+            if args[k] == "--home" && k + 1 < args.len() {
+                turn_home = PathBuf::from(&args[k + 1]);
+                k += 2;
+            } else {
+                k += 1;
+            }
+        }
+        std::process::exit(run_turn_job_file_blocking(Path::new(job_arg), &turn_home));
+    }
+
     let mut base_home = default_home_dir();
     let mut sock_override: Option<PathBuf> = None;
     let mut delegate_override: Option<PathBuf> = None;
+    let mut rpc_method = String::new();
+    let mut rpc_params_json = String::new();
+    let mut rpc_params_file: Option<PathBuf> = None;
+    let mut auto_boot = false;
     let mut i = 1usize;
+    if subcmd == "rpc" {
+        if let Some(m) = args.get(1) {
+            if !m.starts_with("--") {
+                rpc_method = m.clone();
+                i = 2;
+            }
+        }
+    }
     while i < args.len() {
         match args[i].as_str() {
             "--home" if i + 1 < args.len() => {
@@ -598,6 +792,22 @@ fn main() {
                 delegate_override = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--method" if i + 1 < args.len() => {
+                rpc_method = args[i + 1].clone();
+                i += 2;
+            }
+            "--params" if i + 1 < args.len() => {
+                rpc_params_json = args[i + 1].clone();
+                i += 2;
+            }
+            "--params-file" if i + 1 < args.len() => {
+                rpc_params_file = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--auto-boot" => {
+                auto_boot = true;
+                i += 1;
+            }
             _ => {
                 i += 1;
             }
@@ -609,6 +819,64 @@ fn main() {
     let code = match subcmd {
         "daemon" => run_daemon(sock_path, base_home),
         "mcp" => run_mcp_bridge(delegate_override),
+        "rpc" => {
+            if rpc_method.is_empty() {
+                eprintln!("mhh-core rpc requires <method>");
+                1
+            } else {
+                let raw_p = if let Some(pf) = rpc_params_file {
+                    fs::read_to_string(&pf).unwrap_or_else(|_| "{}".to_string())
+                } else if !rpc_params_json.is_empty() {
+                    rpc_params_json
+                } else {
+                    "{}".to_string()
+                };
+                let params_val =
+                    parse_json(&raw_p).unwrap_or_else(|_| JsonValue::Object(BTreeMap::new()));
+                let mut res = query_with_params(&sock_path, &rpc_method, params_val.clone());
+                let is_unknown_method = res
+                    .as_ref()
+                    .ok()
+                    .map(|line| line.contains("Unknown RPC method"))
+                    .unwrap_or(false);
+                if is_unknown_method && auto_boot {
+                    let pid_path = sock_path.with_extension("pid");
+                    let old_pid = fs::read_to_string(&pid_path)
+                        .ok()
+                        .and_then(|t| t.trim().parse::<i32>().ok())
+                        .unwrap_or(0);
+                    let owned_running = list_live_turn_states(&base_home, 0).iter().any(|s| {
+                        s.get("running").and_then(|v| v.as_bool()) == Some(true)
+                            && (old_pid <= 1
+                                || s.get("supervisorPid").and_then(|v| v.as_i64())
+                                    == Some(old_pid as i64))
+                    });
+                    if !owned_running {
+                        if old_pid > 1 {
+                            unsafe {
+                                let _ = kill(old_pid, SIGTERM_NUM);
+                            }
+                            std::thread::sleep(Duration::from_millis(90));
+                        }
+                        if spawn_background_daemon_self(&sock_path, &base_home) {
+                            res = query_with_params(&sock_path, &rpc_method, params_val.clone());
+                        }
+                    }
+                } else if res.is_err() && auto_boot && spawn_background_daemon_self(&sock_path, &base_home) {
+                    res = query_with_params(&sock_path, &rpc_method, params_val);
+                }
+                match res {
+                    Ok(json_line) => {
+                        println!("{}", json_line);
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("{}", e);
+                        1
+                    }
+                }
+            }
+        }
         "status" | "ping" => match query_once(&sock_path, "stats") {
             Ok(json_line) => {
                 println!("{}", json_line);
@@ -621,7 +889,7 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "Usage: mhh-core <daemon|status|mcp|--version> [--home <dir>] [--socket <sock>]"
+                "Usage: mhh-core <daemon|status|rpc|mcp|check-flock|--version> [--home <dir>] [--socket <sock>]"
             );
             1
         }

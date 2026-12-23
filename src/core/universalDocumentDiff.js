@@ -216,6 +216,20 @@ function classifyChangeFile(filePath) {
 // ---------------------------------------------------------------------------
 // 1. 纯 Node 内存级 ZIP 解析器（无需 unzip / 外部包，带防 Zip Bomb 限额）
 // ---------------------------------------------------------------------------
+// 优先走 Rust `libz` 零拷贝 Buffer 解压通道（适用于 PPTX / DOCX / XLSX / ODF / EPUB 全部 XML/XHTML 条目）
+function readZipTextEntriesFromBuffer(buf, filterFn = null) {
+  const nativeMap = rustBridge.extractZipXmlEntriesFromBuffer(buf);
+  if (nativeMap && typeof nativeMap === "object") {
+    const out = new Map();
+    for (const [name, xmlStr] of Object.entries(nativeMap)) {
+      if (filterFn && !filterFn(name)) continue;
+      out.set(name, Buffer.from(String(xmlStr || ""), "utf8"));
+    }
+    return out;
+  }
+  return readZipEntriesFromBuffer(buf, filterFn);
+}
+
 function readZipEntriesFromBuffer(buf, filterFn = null) {
   const out = new Map();
   if (!Buffer.isBuffer(buf) || buf.length < 22 || buf.length > MAX_ARCHIVE_BYTES) return out;
@@ -340,7 +354,7 @@ function extractPptxParagraphsFromXml(xmlText) {
 }
 
 function extractPptxSections(buf) {
-  const entries = readZipEntriesFromBuffer(
+  const entries = readZipTextEntriesFromBuffer(
     buf,
     (name) => /^ppt\/(slides\/slide|notesSlides\/notesSlide)\d+\.xml$/i.test(name)
   );
@@ -393,7 +407,7 @@ function extractDocxParagraphText(pXml) {
 }
 
 function extractDocxSections(buf) {
-  const entries = readZipEntriesFromBuffer(
+  const entries = readZipTextEntriesFromBuffer(
     buf,
     (name) => name === "word/document.xml" || name === "word/comments.xml" || name === "word/footnotes.xml"
   );
@@ -470,7 +484,7 @@ function extractDocxSections(buf) {
 }
 
 function extractXlsxSections(buf) {
-  const entries = readZipEntriesFromBuffer(
+  const entries = readZipTextEntriesFromBuffer(
     buf,
     (name) =>
       name === "xl/workbook.xml" ||
@@ -563,7 +577,7 @@ function extractXlsxSections(buf) {
 }
 
 function extractOdfSections(buf, ext) {
-  const entries = readZipEntriesFromBuffer(buf, (name) => name === "content.xml");
+  const entries = readZipTextEntriesFromBuffer(buf, (name) => name === "content.xml");
   const xml = entries.get("content.xml")?.toString("utf8") || "";
   if (!xml) return [];
 
@@ -864,7 +878,7 @@ function extractTextutilSectionsFromBuffer(buf, ext) {
 }
 
 function extractEpubSections(buf) {
-  const entries = readZipEntriesFromBuffer(
+  const entries = readZipTextEntriesFromBuffer(
     buf,
     (name) => /\.(?:xhtml|html|htm|opf)$/i.test(name)
   );

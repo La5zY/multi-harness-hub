@@ -151,9 +151,17 @@ pub fn extract_zip_xml_entries(archive: &[u8]) -> Vec<(String, String)> {
         let name = String::from_utf8_lossy(&archive[cd_off + 46..cd_off + 46 + name_len]).into_owned();
         cd_off += 46 + name_len + extra_len + comment_len;
 
-        if uncomp_sz > MAX_XML_ENTRY_BYTES
-            || !(name.ends_with(".xml") || name.ends_with(".rels") || name.ends_with(".xhtml"))
-        {
+        let lower_name = name.to_ascii_lowercase();
+        let is_text_meta_entry = lower_name.ends_with(".xml")
+            || lower_name.ends_with(".rels")
+            || lower_name.ends_with(".xhtml")
+            || lower_name.ends_with(".html")
+            || lower_name.ends_with(".htm")
+            || lower_name.ends_with(".opf")
+            || lower_name.ends_with(".json")
+            || lower_name.ends_with(".vsixmanifest")
+            || lower_name.ends_with(".plist");
+        if uncomp_sz > MAX_XML_ENTRY_BYTES || !is_text_meta_entry {
             continue;
         }
         if lfh_off + 30 > archive.len() || &archive[lfh_off..lfh_off + 4] != b"PK\x03\x04" {

@@ -15,7 +15,7 @@ const { HOME } = require("./workspacePaths");
 let _addonAttempted = false;
 let _nativeAddon = null;
 let _nativeAddonPath = "";
-let _daemonEnsurePromise = null;
+const _daemonEnsureBySocket = new Map();
 const _flockProbeMemo = new Map();
 const _materializedBinMemo = new Map();
 
@@ -135,17 +135,26 @@ function collectSubagentPrefixes(baseHome = HOME) {
   }
 }
 
-function decodeAntigravityDbSteps(dbPath) {
-  const addon = loadNativeAddon();
-  if (!addon || typeof addon.decodeAntigravityDbStepsJson !== "function") return null;
-  try {
-    const raw = addon.decodeAntigravityDbStepsJson(String(dbPath || ""));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
+function decodeAntigravityDbSteps(dbPath, options = {}) {
+  const target = String(dbPath || "").trim();
+  if (!target) return null;
+  const addon = loadNativeAddon(options);
+  if (addon && typeof addon.decodeAntigravityDbStepsJson === "function") {
+    try {
+      const raw = addon.decodeAntigravityDbStepsJson(target);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
   }
+  const baseHome = options.baseHome || HOME;
+  if (isLiveDaemonSocketReady(baseHome)) {
+    const rpcHit = queryRustDaemonSync("decode_agy_db", { path: target }, { baseHome, autoBoot: false, timeoutMs: 1400 });
+    return Array.isArray(rpcHit) ? rpcHit : null;
+  }
+  return null;
 }
 
 function diffLineArrays(oldLines, newLines, startLineOld = 1, startLineNew = 1) {
@@ -173,6 +182,91 @@ function extractZipXmlEntries(filePath) {
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
+  }
+}
+
+function extractZipXmlEntriesFromBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 22) return null;
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.extractZipXmlBufferJson !== "function") return null;
+  try {
+    const raw = addon.extractZipXmlBufferJson(buf);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function hydrateTruncatedAgySteps(fullPath, maxBytes = 4 * 1024 * 1024, wantedIndices = [], options = {}) {
+  const target = String(fullPath || "").trim();
+  if (!target || !Array.isArray(wantedIndices) || wantedIndices.length === 0) return null;
+  const addon = loadNativeAddon(options);
+  if (addon && typeof addon.hydrateAgyFullStepsJson === "function") {
+    try {
+      const raw = addon.hydrateAgyFullStepsJson(target, Number(maxBytes) || 4 * 1024 * 1024, JSON.stringify(wantedIndices));
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+  const baseHome = options.baseHome || HOME;
+  if (isLiveDaemonSocketReady(baseHome)) {
+    const rpcHit = queryRustDaemonSync(
+      "hydrate_agy_full_steps",
+      { path: target, maxBytes: Number(maxBytes) || 4 * 1024 * 1024, wantedIndices },
+      { baseHome, autoBoot: false, timeoutMs: 1200 }
+    );
+    return rpcHit && typeof rpcHit === "object" ? rpcHit : null;
+  }
+  return null;
+}
+
+function parseCliStreamLineNative(line) {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.parseCliStreamLineJson !== "function") return null;
+  try {
+    const raw = addon.parseCliStreamLineJson(String(line || ""));
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readLiveTurnStateNative(requestId, baseHome = HOME) {
+  const addon = loadNativeAddon({ baseHome });
+  if (!addon || typeof addon.readLiveTurnStateJson !== "function") return undefined;
+  try {
+    const raw = addon.readLiveTurnStateJson(String(requestId || ""), String(baseHome || HOME));
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return undefined;
+  }
+}
+
+function listLiveTurnStatesNative(baseHome = HOME, includeRecentDoneMs = 180_000) {
+  const addon = loadNativeAddon({ baseHome });
+  if (!addon || typeof addon.listLiveTurnStatesJson !== "function") return undefined;
+  try {
+    const raw = addon.listLiveTurnStatesJson(String(baseHome || HOME), Math.max(0, Number(includeRecentDoneMs) || 0));
+    const parsed = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function findLiveTurnStateNative({ requestId = "", sessionKey = "", baseHome = HOME } = {}) {
+  const addon = loadNativeAddon({ baseHome });
+  if (!addon || typeof addon.findLiveTurnStateJson !== "function") return undefined;
+  try {
+    const raw = addon.findLiveTurnStateJson(
+      String(requestId || ""),
+      String(sessionKey || ""),
+      String(baseHome || HOME)
+    );
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return undefined;
   }
 }
 
@@ -210,14 +304,24 @@ function readOrcaDomainSessions(baseHome = HOME) {
 
 function readOrcaDomainSessionTurns(baseHome = HOME, sessionId = "") {
   const addon = loadNativeAddon({ baseHome });
-  if (!addon || typeof addon.readOrcaDomainSessionTurnsJson !== "function") return [];
-  try {
-    const raw = addon.readOrcaDomainSessionTurnsJson(String(baseHome || HOME), String(sessionId || ""));
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+  if (addon && typeof addon.readOrcaDomainSessionTurnsJson === "function") {
+    try {
+      const raw = addon.readOrcaDomainSessionTurnsJson(String(baseHome || HOME), String(sessionId || ""));
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
   }
+  if (isLiveDaemonSocketReady(baseHome)) {
+    const rpcHit = queryRustDaemonSync(
+      "read_orca_domain_turns",
+      { baseHome: String(baseHome || HOME), sessionId: String(sessionId || "") },
+      { baseHome, autoBoot: false, timeoutMs: 1200 }
+    );
+    return Array.isArray(rpcHit) ? rpcHit : [];
+  }
+  return [];
 }
 
 function reconcileEcosystemDatabases(payload = {}) {
@@ -559,8 +663,9 @@ function materializeStandaloneRustBinaries(options = {}) {
     try {
       fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
       const srcStat = fs.statSync(src);
+      const existedBefore = fs.existsSync(dst);
       let same = false;
-      if (fs.existsSync(dst)) {
+      if (existedBefore) {
         const dstStat = fs.statSync(dst);
         same = dstStat.size === srcStat.size && Math.abs(dstStat.mtimeMs - srcStat.mtimeMs) < 1;
         if (!same && dstStat.size === srcStat.size) {
@@ -572,7 +677,7 @@ function materializeStandaloneRustBinaries(options = {}) {
         fs.copyFileSync(src, tmp);
         fs.chmodSync(tmp, mode);
         fs.renameSync(tmp, dst);
-        replacedAny = true;
+        if (existedBefore) replacedAny = true;
       } else {
         try {
           fs.chmodSync(dst, mode);
@@ -661,6 +766,172 @@ function queryRustDaemon(method, params = {}, options = {}) {
   });
 }
 
+function isOsPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 1) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function hasActiveLiveTurnsOnDisk(baseHome = HOME, daemonPid = 0) {
+  const dir = path.join(baseHome || HOME, ".multi-harness-hub", "live-turns");
+  if (!fs.existsSync(dir)) return false;
+  try {
+    for (const fn of fs.readdirSync(dir)) {
+      if (!fn.endsWith(".state.json")) continue;
+      try {
+        const st = JSON.parse(fs.readFileSync(path.join(dir, fn), "utf8"));
+        if (!st || !st.running) continue;
+        const cpid = Number(st.childPid) || 0;
+        const spid = Number(st.supervisorPid) || 0;
+        if (daemonPid > 1 && spid > 1 && spid !== daemonPid) continue;
+        if ((cpid > 1 && isOsPidAlive(cpid)) || (daemonPid > 1 && spid === daemonPid && isOsPidAlive(spid))) {
+          return true;
+        }
+      } catch {}
+    }
+  } catch {}
+  return false;
+}
+
+function queryRustDaemonSync(method, params = {}, options = {}) {
+  if (isRustDisabledByEnv() || process.platform === "win32") return null;
+  const baseHome = options.baseHome || process.env.MHH_HOME || HOME;
+  const socketPath = options.socketPath || resolveRustDaemonSocketPath(baseHome);
+  const timeoutMs = Math.max(150, Number(options.timeoutMs) || 1800);
+  const paramsJson = JSON.stringify(params || {});
+
+  const addon = loadNativeAddon({ baseHome, searchRoot: options.searchRoot || "" });
+  if (addon && typeof addon.callDaemonSyncJson === "function" && fs.existsSync(socketPath)) {
+    try {
+      const rawLine = addon.callDaemonSyncJson(socketPath, String(method), paramsJson, timeoutMs);
+      if (rawLine) {
+        const msg = JSON.parse(rawLine);
+        if (msg && msg.ok) return msg.result;
+        if (!/unknown rpc method/i.test(String(msg?.error || ""))) {
+          return null;
+        }
+      }
+    } catch {}
+  }
+
+  const allowAutoBoot =
+    options.autoBoot !== false && (!process.env.NODE_TEST_CONTEXT || Boolean(options.allowDaemonInTest));
+  if (!fs.existsSync(socketPath) && !allowAutoBoot) return null;
+
+  const daemonBin =
+    materializeStandaloneRustBinaries({ searchRoot: options.searchRoot || "", baseHome }) ||
+    resolvePackagedBinary("mhh-core.bin", { searchRoot: options.searchRoot || "", baseHome });
+  if (!daemonBin || !fs.existsSync(daemonBin)) return null;
+
+  const cliArgs = ["rpc", String(method), "--home", baseHome, "--socket", socketPath];
+  if (options.paramsFile && fs.existsSync(options.paramsFile)) {
+    cliArgs.push("--params-file", options.paramsFile);
+  } else {
+    cliArgs.push("--params", paramsJson);
+  }
+  if (allowAutoBoot) cliArgs.push("--auto-boot");
+
+  try {
+    const out = execFileSync(daemonBin, cliArgs, {
+      encoding: "utf8",
+      timeout: timeoutMs + 900,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, MHH_HOME: baseHome },
+    });
+    const line = String(out || "").trim();
+    if (!line) return null;
+    const msg = JSON.parse(line);
+    return msg && msg.ok ? msg.result : null;
+  } catch {
+    return null;
+  }
+}
+
+function startDetachedTurnInRust({
+  jobPath,
+  baseHome = HOME,
+  socketPath = "",
+  searchRoot = "",
+  allowDaemonInTest = false,
+} = {}) {
+  if (isRustDisabledByEnv() || process.platform === "win32" || !jobPath || !fs.existsSync(jobPath)) {
+    return null;
+  }
+  const effectiveSock = socketPath || resolveRustDaemonSocketPath(baseHome);
+  const canUseDaemon = !process.env.NODE_TEST_CONTEXT || Boolean(allowDaemonInTest) || fs.existsSync(effectiveSock);
+  if (canUseDaemon) {
+    const rpcRes = queryRustDaemonSync(
+      "turn_start",
+      { jobPath },
+      {
+        baseHome,
+        socketPath: effectiveSock,
+        searchRoot,
+        autoBoot: true,
+        allowDaemonInTest,
+        timeoutMs: 2200,
+      }
+    );
+    if (rpcRes && rpcRes.ok) {
+      return {
+        ok: true,
+        supervisorEngine: "rust-daemon",
+        supervisorSharedDaemon: true,
+        supervisorPid: Number(rpcRes.supervisorPid) || readDaemonPidFromDisk(effectiveSock),
+        state: rpcRes.state || null,
+      };
+    }
+  }
+
+  // 隔离临时目录测试（或共享 UDS 未启用时）：仍使用 ~1.8MB 独立原生 Rust 二进制执行，0 Node V8 进程开销且跑完即退不留孤儿守护进程
+  const daemonBin =
+    materializeStandaloneRustBinaries({ searchRoot, baseHome }) ||
+    resolvePackagedBinary("mhh-core.bin", { searchRoot, baseHome });
+  if (!daemonBin || !fs.existsSync(daemonBin)) return null;
+
+  try {
+    const env = { ...process.env, MHH_HOME: baseHome };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const child = spawn(daemonBin, ["run-turn", jobPath, "--home", baseHome], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env,
+    });
+    if (typeof child.unref === "function") child.unref();
+    return {
+      ok: true,
+      supervisorEngine: "rust-standalone",
+      supervisorSharedDaemon: false,
+      supervisorPid: Number(child.pid) || 0,
+      state: null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function abortDetachedTurnInRust({
+  requestId = "",
+  sessionKey = "",
+  baseHome = HOME,
+  socketPath = "",
+} = {}) {
+  if (isRustDisabledByEnv() || process.platform === "win32") return null;
+  const effectiveSock = socketPath || resolveRustDaemonSocketPath(baseHome);
+  if (!fs.existsSync(effectiveSock)) return null;
+  return queryRustDaemonSync(
+    "turn_abort",
+    { requestId: String(requestId || ""), sessionKey: String(sessionKey || ""), baseHome: String(baseHome || HOME) },
+    { baseHome, socketPath: effectiveSock, autoBoot: false, timeoutMs: 900 }
+  );
+}
+
 function readDaemonPidFromDisk(socketPath) {
   const pidPath = socketPath.replace(/\.sock$/i, ".pid");
   try {
@@ -716,19 +987,46 @@ async function ensureRustCoreDaemon(options = {}) {
       if (alive && alive.ok && (!expectedVer || !alive.version || alive.version === expectedVer)) {
         return { ok: true, reused: true, socketPath, stats: alive };
       }
+      const busyNow =
+        Number(alive?.activeTurns) > 0 || hasActiveLiveTurnsOnDisk(baseHome, Number(alive?.pid) || 0);
+      if (busyNow && alive && alive.ok) {
+        return {
+          ok: true,
+          reused: true,
+          deferredUpgradeUntilIdle: true,
+          socketPath,
+          stats: alive,
+          pid: alive.pid,
+        };
+      }
       await terminateDaemonAndWaitRelease(alive?.pid, socketPath);
     } catch {}
   } else {
     let oldPid = 0;
+    let oldStats = null;
     try {
-      const oldStats = await queryRustDaemon("stats", {}, { baseHome, socketPath, timeoutMs: 260 });
+      oldStats = await queryRustDaemon("stats", {}, { baseHome, socketPath, timeoutMs: 260 });
       oldPid = Number(oldStats?.pid) || 0;
     } catch {}
+    const busyNow =
+      Number(oldStats?.activeTurns) > 0 || hasActiveLiveTurnsOnDisk(baseHome, oldPid);
+    if (busyNow && oldStats && oldStats.ok && !options.forceKillActiveTurns) {
+      return {
+        ok: true,
+        reused: true,
+        deferredUpgradeUntilIdle: true,
+        socketPath,
+        stats: oldStats,
+        pid: oldPid,
+      };
+    }
     await terminateDaemonAndWaitRelease(oldPid, socketPath);
   }
 
-  if (_daemonEnsurePromise && !options.socketPath) {
-    return _daemonEnsurePromise;
+  const sockKey = path.resolve(socketPath);
+  const inflightBoot = _daemonEnsureBySocket.get(sockKey);
+  if (inflightBoot && !options.forceRestart) {
+    return inflightBoot;
   }
 
   const launchTask = (async () => {
@@ -753,10 +1051,10 @@ async function ensureRustCoreDaemon(options = {}) {
       child.unref();
     }
 
-    const deadline = Date.now() + (Number(options.startupTimeoutMs) || 2000);
+    const deadline = Date.now() + (Number(options.startupTimeoutMs) || 3500);
     while (Date.now() < deadline) {
       try {
-        const stats = await queryRustDaemon("stats", {}, { baseHome, socketPath, timeoutMs: 350 });
+        const stats = await queryRustDaemon("stats", {}, { baseHome, socketPath, timeoutMs: 450 });
         if (stats && stats.ok) {
           return {
             ok: true,
@@ -772,13 +1070,13 @@ async function ensureRustCoreDaemon(options = {}) {
     return { ok: false, reason: "startup-timeout", socketPath };
   })();
 
-  if (!options.socketPath) {
-    _daemonEnsurePromise = launchTask.finally(() => {
-      _daemonEnsurePromise = null;
-    });
-    return _daemonEnsurePromise;
-  }
-  return launchTask;
+  const tracked = launchTask.finally(() => {
+    if (_daemonEnsureBySocket.get(sockKey) === tracked) {
+      _daemonEnsureBySocket.delete(sockKey);
+    }
+  });
+  _daemonEnsureBySocket.set(sockKey, tracked);
+  return tracked;
 }
 
 async function callRustDaemonWithAutoBoot(method, params = {}, options = {}) {
@@ -973,6 +1271,7 @@ async function getRustEngineTelemetry(baseHome = HOME) {
     daemonRssMB: daemon?.rssMB || 0,
     daemonConnectedClients: daemon?.connectedClients || 0,
     daemonCacheBytes: daemon?.cacheBytes || 0,
+    daemonActiveTurns: daemon?.activeTurns || 0,
   };
 }
 
@@ -987,6 +1286,12 @@ module.exports = {
   decodeAntigravityDbStepsAsync,
   diffLineArrays,
   extractZipXmlEntries,
+  extractZipXmlEntriesFromBuffer,
+  hydrateTruncatedAgySteps,
+  parseCliStreamLineNative,
+  readLiveTurnStateNative,
+  listLiveTurnStatesNative,
+  findLiveTurnStateNative,
   ecosystemFsPulse,
   inspectAgyDbFirstUserTurn,
   inspectAgyDbFirstUserTurnAsync,
@@ -1007,6 +1312,9 @@ module.exports = {
   resolveRustDaemonSocketPath,
   materializeStandaloneRustBinaries,
   queryRustDaemon,
+  queryRustDaemonSync,
+  startDetachedTurnInRust,
+  abortDetachedTurnInRust,
   ensureRustCoreDaemon,
   getRustEngineTelemetry,
 };

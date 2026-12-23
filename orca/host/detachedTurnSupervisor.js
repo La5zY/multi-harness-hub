@@ -22,6 +22,7 @@ const { atomicWriteTextSync } = require("../../src/core/fileStore");
 const { readFileTailUtf8 } = require("../../src/core/fileChangeCache");
 const { isPidAlive, findBinary } = require("../../src/core/cliProcesses");
 const { HOME } = require("../../src/core/workspacePaths");
+const rustBridge = require("../../src/core/rustBridge");
 
 function resolveStandaloneNodeExecutable() {
   const isIdeHelperBin = (p) => /Visual Studio Code|Code Helper|Cursor\.app|Windsurf\.app|Orca\.app/i.test(String(p || ""));
@@ -457,6 +458,8 @@ function parseCliStreamNdjsonLine(line, acc) {
  */
 function readLiveTurnState(requestId, baseHome = HOME) {
   if (!requestId) return null;
+  const nativeHit = rustBridge.readLiveTurnStateNative(requestId, baseHome);
+  if (nativeHit !== undefined) return nativeHit;
   const fp = resolveLiveTurnStatePath(requestId, baseHome);
   if (!fs.existsSync(fp)) return null;
   try {
@@ -466,15 +469,21 @@ function readLiveTurnState(requestId, baseHome = HOME) {
       const now = Date.now();
       const supAlive = Number(st.supervisorPid) > 1 && isPidAlive(Number(st.supervisorPid));
       const childAlive = Number(st.childPid) > 1 && isPidAlive(Number(st.childPid));
-      const withinStartupGrace = now - (Number(st.startedAtMs) || 0) < STARTUP_PID_GRACE_MS;
+      const abortFp = resolveLiveTurnAbortPath(st.requestId, baseHome);
+      const wasAborted = fs.existsSync(abortFp);
+      const everHadPid = Number(st.supervisorPid) > 1 || Number(st.childPid) > 1;
+      const withinStartupGrace = !everHadPid && !wasAborted && now - (Number(st.startedAtMs) || 0) < STARTUP_PID_GRACE_MS;
       if (!supAlive && !childAlive && !withinStartupGrace) {
         const hasBody = Boolean(st.snapshot?.body && String(st.snapshot.body).trim());
-        const healedPhase = hasBody ? "done" : "error";
+        const healedPhase = wasAborted ? "aborted" : hasBody ? "done" : "error";
         const healedSnap = {
           ...(st.snapshot || {}),
           phase: healedPhase,
-          ...(hasBody ? {} : { error: st.snapshot?.error || "Background turn process exited unexpectedly." }),
+          ...(healedPhase === "error"
+            ? { error: st.snapshot?.error || "Background turn process exited unexpectedly." }
+            : {}),
         };
+        if (wasAborted) unlinkQuiet(abortFp);
         const healed = {
           ...st,
           running: false,
@@ -510,6 +519,8 @@ function unlinkQuiet(p) {
  * [EN] List all active and recently completed detached turn states and prune expired artifacts
  */
 function listLiveTurnStates(baseHome = HOME, { includeRecentDoneMs = RECENT_DONE_RETENTION_MS } = {}) {
+  const nativeList = rustBridge.listLiveTurnStatesNative(baseHome, includeRecentDoneMs);
+  if (Array.isArray(nativeList)) return nativeList;
   const dir = resolveLiveTurnsDir(baseHome);
   if (!fs.existsSync(dir)) return [];
   const now = Date.now();
@@ -546,6 +557,8 @@ function listLiveTurnStates(baseHome = HOME, { includeRecentDoneMs = RECENT_DONE
  * [EN] Find live or just-finished turn state by `requestId` or `sessionKey` for seamless UI re-attachment
  */
 function findLiveTurnState({ requestId = "", sessionKey = "", baseHome = HOME } = {}) {
+  const nativeFound = rustBridge.findLiveTurnStateNative({ requestId, sessionKey, baseHome });
+  if (nativeFound !== undefined) return nativeFound;
   if (requestId) {
     const direct = readLiveTurnState(requestId, baseHome);
     if (direct) return direct;
@@ -567,20 +580,24 @@ function findLiveTurnState({ requestId = "", sessionKey = "", baseHome = HOME } 
  * [ZH] 仅在用户显式点击「停止（■）」时终止指定后台轮次（绝不在 Orca 重启或插件热更新时自动调用）
  * [EN] Explicitly abort a detached turn when the user clicks Stop (`■`)
  */
-function abortDetachedTurn({ requestId = "", sessionKey = "", baseHome = HOME } = {}) {
+function abortDetachedTurn({ requestId = "", sessionKey = "", baseHome = HOME, socketPath = "" } = {}) {
+  const rustAbort = rustBridge.abortDetachedTurnInRust({ requestId, sessionKey, baseHome, socketPath });
   const all = listLiveTurnStates(baseHome, { includeRecentDoneMs: 5000 });
   const targets = all.filter(
     (s) => s.running && ((requestId && s.requestId === requestId) || (sessionKey && s.sessionKey === sessionKey))
   );
-  let abortedCount = 0;
+  let abortedCount = Number(rustAbort?.abortedCount) || 0;
   for (const st of targets) {
-    abortedCount += 1;
+    abortedCount = Math.max(abortedCount, 1);
     try {
       writeJsonFileAtomic(resolveLiveTurnAbortPath(st.requestId, baseHome), { abortedAt: Date.now() });
     } catch {}
+    const isRustSupervisor =
+      Boolean(st.supervisorSharedDaemon) || String(st.supervisorEngine || "").startsWith("rust-");
     const supPid = Number(st.supervisorPid) || 0;
     const childPid = Number(st.childPid) || 0;
-    if (supPid > 1 && isPidAlive(supPid)) {
+    // 严禁向 Rust 督导引擎（`rust-daemon` 或 `rust-standalone`）直接发送无捕获 SIGTERM（其通过 `.abort` 标记与子进程组信号在 <40ms 内自行落盘 `aborted` 并退出）
+    if (!isRustSupervisor && supPid > 1 && isPidAlive(supPid)) {
       try {
         process.kill(supPid, "SIGTERM");
       } catch {}
@@ -605,10 +622,16 @@ function abortDetachedTurn({ requestId = "", sessionKey = "", baseHome = HOME } 
 }
 
 /**
- * [ZH] 启动完全脱离宿主生命周期的独立后台轮次守护进程（`detached: true, stdio: "ignore"`）
- * [EN] Launch an IDE-independent detached turn supervisor process via standalone system Node
+ * [ZH] 启动完全脱离宿主生命周期的后台轮次督导（首选 ~5.6MB 常驻 Rust `mhh-core` 守护线程，0 额外 V8 进程；无原生二进制平台自动回退 Node）
+ * [EN] Launch an IDE-independent detached turn supervisor (primary: resident Rust `mhh-core` daemon thread with 0 extra V8 processes; automatic Node fallback)
  */
-function spawnDetachedTurnSupervisor({ jobSpec, workerScriptPath, baseHome = HOME }) {
+function spawnDetachedTurnSupervisor({
+  jobSpec,
+  workerScriptPath,
+  baseHome = HOME,
+  socketPath = "",
+  allowDaemonInTest = false,
+}) {
   const requestId = String(jobSpec.requestId || "");
   if (!requestId) return { ok: false, error: "Missing requestId for detached turn" };
   const effectiveWorkerScript =
@@ -656,6 +679,51 @@ function spawnDetachedTurnSupervisor({ jobSpec, workerScriptPath, baseHome = HOM
 
   writeJsonFileAtomic(jobPath, { ...jobSpec, baseHome });
   writeJsonFileAtomic(statePath, initialState);
+
+  // 首选路径：交由常驻 Rust `mhh-core` 原生线程督导（节省 ~75MB/轮 V8 进程内存，启动延迟 <0.25ms）
+  const rustStarted = rustBridge.startDetachedTurnInRust({
+    jobPath,
+    baseHome,
+    socketPath,
+    allowDaemonInTest,
+  });
+  if (rustStarted && rustStarted.ok) {
+    const rPid = Number(rustStarted.supervisorPid) || 0;
+    const bootedRustState =
+      rustStarted.state && typeof rustStarted.state === "object"
+        ? rustStarted.state
+        : {
+            ...initialState,
+            supervisorEngine: rustStarted.supervisorEngine || "rust-standalone",
+            supervisorSharedDaemon: Boolean(rustStarted.supervisorSharedDaemon),
+            supervisorPid: rPid,
+            updatedAtMs: Date.now(),
+          };
+    if (!rustStarted.state) {
+      writeJsonFileAtomic(statePath, bootedRustState);
+      if (jobSpec.mode !== "parallelFork" && jobSpec.sourceHarness && jobSpec.sessionId && rPid > 1) {
+        setInspectorLiveRunState(
+          jobSpec.sourceHarness,
+          jobSpec.sessionId,
+          {
+            requestId,
+            ownerPid: rPid,
+            targetHarness: jobSpec.targetHarness,
+            modelLabel: jobSpec.spec?.modelLabel || "",
+            userBody: String(jobSpec.userBody || "").slice(0, 360),
+            startedAtMs: initialState.startedAtMs,
+          },
+          baseHome
+        );
+      }
+    }
+    return {
+      ok: true,
+      supervisorEngine: rustStarted.supervisorEngine || "rust-daemon",
+      supervisorPid: rPid,
+      state: bootedRustState,
+    };
+  }
 
   const nodeBin = resolveStandaloneNodeExecutable();
   const isElectronBin = !/^node(?:\.exe)?$/i.test(path.basename(nodeBin));

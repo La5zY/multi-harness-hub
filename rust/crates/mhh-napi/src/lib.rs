@@ -3,16 +3,19 @@
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
+use std::io::{BufRead, BufReader, Write};
 use std::os::raw::{c_char, c_int, c_void};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::Duration;
 
 use mhh_engine::cache::query_process_rss_bytes;
 use mhh_engine::diff::{diff_line_arrays_to_json, extract_zip_xml_entries};
 use mhh_engine::evolution::analyze_project_evolution;
 use mhh_engine::json::{parse_json, JsonValue};
 use mhh_engine::mmap_scan::{
-    collect_subagent_prefixes, compute_ecosystem_fs_pulse, mmap_read_head_tail_utf8,
-    mmap_read_tail_utf8,
+    collect_subagent_prefixes, compute_ecosystem_fs_pulse,
+    hydrate_truncated_steps_from_full_jsonl, mmap_read_head_tail_utf8, mmap_read_tail_utf8,
 };
 use mhh_engine::ontology::{
     inspect_agy_db_first_user_turn, read_orca_domain_session_turns, read_orca_domain_sessions,
@@ -21,6 +24,10 @@ use mhh_engine::ontology::{
 use mhh_engine::prompt_queue::is_file_flock_held;
 use mhh_engine::search::execute_omni_search;
 use mhh_engine::sqlite_proto::decode_antigravity_sqlite_steps;
+use mhh_engine::turn_supervisor::{
+    find_live_turn_state, list_live_turn_states, parse_cli_stream_ndjson_line,
+    read_live_turn_state, StreamAccumulator,
+};
 use mhh_engine::ENGINE_VERSION;
 
 #[repr(C)]
@@ -98,6 +105,13 @@ extern "C" {
         object: napi_value,
         utf8name: *const c_char,
         value: napi_value,
+    ) -> c_int;
+    fn napi_is_buffer(env: napi_env, value: napi_value, result: *mut bool) -> c_int;
+    fn napi_get_buffer_info(
+        env: napi_env,
+        value: napi_value,
+        data: *mut *mut c_void,
+        length: *mut usize,
     ) -> c_int;
 }
 
@@ -394,6 +408,155 @@ unsafe extern "C" fn cb_is_file_flock_held(env: napi_env, info: napi_callback_in
     }
 }
 
+unsafe extern "C" fn cb_extract_zip_xml_buffer(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let args = extract_args::<1>(env, info);
+    if args[0].is_null() {
+        return js_null(env);
+    }
+    let mut is_buf = false;
+    if napi_is_buffer(env, args[0], &mut is_buf) != 0 || !is_buf {
+        return js_null(env);
+    }
+    let mut data_ptr: *mut c_void = std::ptr::null_mut();
+    let mut len: usize = 0;
+    if napi_get_buffer_info(env, args[0], &mut data_ptr, &mut len) != 0
+        || data_ptr.is_null()
+        || len < 22
+    {
+        return js_null(env);
+    }
+    let slice = std::slice::from_raw_parts(data_ptr as *const u8, len);
+    let entries = extract_zip_xml_entries(slice);
+    let mut map = BTreeMap::new();
+    for (name, xml) in entries {
+        map.insert(name, JsonValue::Str(xml));
+    }
+    js_str(env, &JsonValue::Object(map).to_json_string())
+}
+
+unsafe extern "C" fn cb_hydrate_agy_full_steps(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let args = extract_args::<3>(env, info);
+    let Some(full_path) = arg_string(env, args[0]) else {
+        return js_null(env);
+    };
+    let max_bytes = arg_usize(env, args[1], 4 * 1024 * 1024);
+    let Some(wanted_json) = arg_string(env, args[2]) else {
+        return js_null(env);
+    };
+    let Ok(parsed) = parse_json(&wanted_json) else {
+        return js_null(env);
+    };
+    let wanted: Vec<i64> = parsed
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+        .unwrap_or_default();
+    let res = hydrate_truncated_steps_from_full_jsonl(Path::new(&full_path), max_bytes, &wanted);
+    js_str(env, &res.to_json_string())
+}
+
+unsafe extern "C" fn cb_parse_cli_stream_line(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let args = extract_args::<1>(env, info);
+    let Some(line) = arg_string(env, args[0]) else {
+        return js_null(env);
+    };
+    let mut acc = StreamAccumulator::default();
+    let touched = parse_cli_stream_ndjson_line(&line, &mut acc);
+    let mut root = BTreeMap::new();
+    root.insert("touched".to_string(), JsonValue::Bool(touched));
+    root.insert("acc".to_string(), acc.to_json());
+    js_str(env, &JsonValue::Object(root).to_json_string())
+}
+
+unsafe extern "C" fn cb_read_live_turn_state(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let args = extract_args::<2>(env, info);
+    let Some(req_id) = arg_string(env, args[0]) else {
+        return js_null(env);
+    };
+    let Some(home_str) = arg_string(env, args[1]) else {
+        return js_null(env);
+    };
+    match read_live_turn_state(&req_id, Path::new(&home_str)) {
+        Some(st) => js_str(env, &st.to_json_string()),
+        None => js_null(env),
+    }
+}
+
+unsafe extern "C" fn cb_list_live_turn_states(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let args = extract_args::<2>(env, info);
+    let Some(home_str) = arg_string(env, args[0]) else {
+        return js_str(env, "[]");
+    };
+    let recent_ms = arg_usize(env, args[1], 180_000) as i64;
+    let states = list_live_turn_states(Path::new(&home_str), recent_ms);
+    js_str(env, &JsonValue::Array(states).to_json_string())
+}
+
+unsafe extern "C" fn cb_find_live_turn_state(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let args = extract_args::<3>(env, info);
+    let req_id = arg_string(env, args[0]).unwrap_or_default();
+    let sess_key = arg_string(env, args[1]).unwrap_or_default();
+    let Some(home_str) = arg_string(env, args[2]) else {
+        return js_null(env);
+    };
+    match find_live_turn_state(&req_id, &sess_key, Path::new(&home_str)) {
+        Some(found) => js_str(env, &found.to_json_string()),
+        None => js_null(env),
+    }
+}
+
+unsafe extern "C" fn cb_call_daemon_sync(env: napi_env, info: napi_callback_info) -> napi_value {
+    let args = extract_args::<4>(env, info);
+    let Some(sock_str) = arg_string(env, args[0]) else {
+        return js_null(env);
+    };
+    let Some(method_str) = arg_string(env, args[1]) else {
+        return js_null(env);
+    };
+    let params_raw = arg_string(env, args[2]).unwrap_or_else(|| "{}".to_string());
+    let timeout_ms = arg_usize(env, args[3], 1800).max(100) as u64;
+    let Ok(params_val) = parse_json(&params_raw) else {
+        return js_null(env);
+    };
+    let Ok(mut stream) = UnixStream::connect(Path::new(&sock_str)) else {
+        return js_null(env);
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(timeout_ms)));
+    let mut req = BTreeMap::new();
+    req.insert("id".to_string(), JsonValue::Number(1.0));
+    req.insert("method".to_string(), JsonValue::Str(method_str));
+    req.insert("params".to_string(), params_val);
+    let mut payload = JsonValue::Object(req).to_json_string();
+    payload.push('\n');
+    if stream.write_all(payload.as_bytes()).is_err() || stream.flush().is_err() {
+        return js_null(env);
+    }
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return js_null(env);
+    }
+    js_str(env, line.trim())
+}
+
 unsafe fn export_fn(env: napi_env, exports: napi_value, name: &str, cb: napi_callback) {
     let Ok(cname) = CString::new(name) else {
         return;
@@ -473,6 +636,48 @@ unsafe extern "C" fn init_module(env: napi_env, exports: napi_value) -> napi_val
         exports,
         "isFileFlockHeld",
         Some(cb_is_file_flock_held),
+    );
+    export_fn(
+        env,
+        exports,
+        "extractZipXmlBufferJson",
+        Some(cb_extract_zip_xml_buffer),
+    );
+    export_fn(
+        env,
+        exports,
+        "hydrateAgyFullStepsJson",
+        Some(cb_hydrate_agy_full_steps),
+    );
+    export_fn(
+        env,
+        exports,
+        "parseCliStreamLineJson",
+        Some(cb_parse_cli_stream_line),
+    );
+    export_fn(
+        env,
+        exports,
+        "readLiveTurnStateJson",
+        Some(cb_read_live_turn_state),
+    );
+    export_fn(
+        env,
+        exports,
+        "listLiveTurnStatesJson",
+        Some(cb_list_live_turn_states),
+    );
+    export_fn(
+        env,
+        exports,
+        "findLiveTurnStateJson",
+        Some(cb_find_live_turn_state),
+    );
+    export_fn(
+        env,
+        exports,
+        "callDaemonSyncJson",
+        Some(cb_call_daemon_sync),
     );
     exports
 }

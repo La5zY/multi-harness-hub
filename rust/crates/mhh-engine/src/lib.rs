@@ -10,6 +10,7 @@ pub mod ontology;
 pub mod prompt_queue;
 pub mod search;
 pub mod sqlite_proto;
+pub mod turn_supervisor;
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -338,6 +339,123 @@ mod tests {
             let s1 = pair[1].get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
             assert!(s0 >= s1, "Omni-Search items must be strictly sorted by relevance score DESC");
         }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn turn_supervisor_parses_three_vendor_streams_and_supervises_turns_zero_node() {
+        let tmp = std::env::temp_dir().join(format!("mhh-rust-turn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        // 1) Antigravity + Claude + Codex NDJSON stream parsing & edit delta estimation
+        let mut acc = turn_supervisor::StreamAccumulator::default();
+        assert!(!turn_supervisor::parse_cli_stream_ndjson_line(
+            r#"{"event":"init","conversation_id":"11111111-2222-3333-4444-555555555555"}"#,
+            &mut acc
+        ));
+        assert_eq!(
+            acc.spawned_conversation_id,
+            "11111111-2222-3333-4444-555555555555"
+        );
+        assert!(turn_supervisor::parse_cli_stream_ndjson_line(
+            r#"{"event":"step_update","step_update":{"thinking_delta":"正在使用 Rust ","tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"原生流解析","status":"in_progress"}]}},{"name":"edit_file","args":{"Path":"/tmp/demo.rs","Target":"old\nsame","Replacement":"new1\nnew2\nsame"}}]}}"#,
+            &mut acc
+        ));
+        assert_eq!(acc.thoughts, vec!["正在使用 Rust ".to_string()]);
+        assert_eq!(acc.checklist.len(), 1);
+        assert_eq!(acc.tools.len(), 1);
+        assert!(acc.tools[0].is_edit);
+        assert_eq!(acc.tools[0].added, 2);
+        assert_eq!(acc.tools[0].deleted, 1);
+
+        assert!(turn_supervisor::parse_cli_stream_ndjson_line(
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"Rust 零进程开销督导完成"}}"#,
+            &mut acc
+        ));
+        assert_eq!(acc.final_text, "Rust 零进程开销督导完成");
+
+        // 2) Full `TurnSupervisorRegistry` end-to-end turn execution + companion + queue settlement
+        let fake_cli = tmp.join("fake-codex.sh");
+        fs::write(
+            &fake_cli,
+            "#!/bin/sh\necho '{\"thread_id\":\"th-rust-1\"}'\necho '{\"type\":\"item.completed\",\"item\":{\"type\":\"reasoning\",\"text\":\"Checking zero-GC turn thread\"}}'\necho '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"PONG_FROM_RUST_SUPERVISOR\"}}'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&fake_cli, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let hub_dir = tmp.join(".multi-harness-hub");
+        fs::create_dir_all(&hub_dir).unwrap();
+        fs::write(
+            hub_dir.join("prompt-queues.json"),
+            r#"{"version":1,"queues":{"codex:sess-r1":[{"id":"pq-1","status":"dispatching","requestId":"req-r1","prompt":"ping"}]}}"#,
+        )
+        .unwrap();
+
+        let reg = std::sync::Arc::new(turn_supervisor::TurnSupervisorRegistry::new());
+        let job = json::parse_json(&format!(
+            r#"{{"mode":"inspectorTurn","requestId":"req-r1","sessionKey":"codex:sess-r1","sourceHarness":"codex","sessionId":"sess-r1","targetHarness":"codex","harnessDisplayName":"Codex","cwd":"{}","cliBin":"{}","userBody":"ping","boundQueueItemId":"pq-1","spec":{{"modelLabel":"gpt-6.3-astra","cliModelId":"gpt-6.3-astra","thinkingEffort":"high","fastMode":false}},"attempts":{{"primary":{{"allowDirectResume":false,"baselineNativeTurns":0,"isFallbackAttempt":false,"omitModelFlag":false,"cliArgs":["exec"]}}}}}}"#,
+            tmp.display(),
+            fake_cli.display()
+        ))
+        .unwrap();
+
+        let started = reg.start_turn(job, &tmp).expect("start_turn");
+        assert_eq!(started.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            started.get("supervisorEngine").and_then(|v| v.as_str()),
+            Some("rust-daemon")
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        let mut final_st = None;
+        while std::time::Instant::now() < deadline {
+            if let Some(st) = turn_supervisor::read_live_turn_state("req-r1", &tmp) {
+                if st.get("running").and_then(|v| v.as_bool()) == Some(false) {
+                    final_st = Some(st);
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let st = final_st.expect("turn finished");
+        assert_eq!(st.get("phase").and_then(|v| v.as_str()), Some("done"));
+        assert_eq!(
+            st.get("snapshot")
+                .and_then(|s| s.get("body"))
+                .and_then(|v| v.as_str()),
+            Some("PONG_FROM_RUST_SUPERVISOR")
+        );
+        let q_after = fs::read_to_string(hub_dir.join("prompt-queues.json")).unwrap();
+        assert!(!q_after.contains("pq-1"), "Settled queue item must be removed");
+
+        // 3) `hydrate_truncated_steps_from_full_jsonl` zero-split step hydration
+        let full_jsonl = tmp.join("transcript_full.jsonl");
+        fs::write(
+            &full_jsonl,
+            "{\"step_index\":1,\"content\":\"keep ignore\"}\n{\"step_index\":7,\"content\":\"FULL_USER_BODY\",\"thinking\":\"FULL_COT_TEXT\"}\n",
+        )
+        .unwrap();
+        let hydrated = mmap_scan::hydrate_truncated_steps_from_full_jsonl(&full_jsonl, 1024 * 1024, &[7]);
+        assert_eq!(
+            hydrated
+                .get("7")
+                .and_then(|e| e.get("content"))
+                .and_then(|v| v.as_str()),
+            Some("FULL_USER_BODY")
+        );
+        assert_eq!(
+            hydrated
+                .get("7")
+                .and_then(|e| e.get("thinking"))
+                .and_then(|v| v.as_str()),
+            Some("FULL_COT_TEXT")
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

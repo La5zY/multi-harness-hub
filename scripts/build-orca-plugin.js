@@ -677,7 +677,7 @@ function detectActiveAgentTurnOnHost(baseHome = HOME) {
       byPid.set(pid, { pid, ppid, cmd });
       if (
         pid !== process.pid &&
-        /(?:\/\.gemini\/bin\/agy\b.*(?:--resume|-p\s)|--turn-worker\b|\bcodex\s+exec\b|\bclaude\b.*(?:\s-p\s|--print\b|--output-format\s+stream-json))/.test(
+        /(?:\/\.gemini\/bin\/agy\b.*(?:--resume|-p\s)|--turn-worker\b|\brun-turn\b|\bcodex\s+exec\b|\bclaude\b.*(?:\s-p\s|--print\b|--output-format\s+stream-json))/.test(
           cmd
         )
       ) {

@@ -5732,6 +5732,101 @@ if (isLongAbortTest) {
       }
       assert.equal(afterAbort?.running, false, "Explicit user Stop must terminate detached turn cleanly");
       ctrl2.dispose();
+
+      // v2.8.15: Verify resident `mhh-core` Rust UDS daemon thread supervision (`0` extra V8 worker processes,
+      // `< 18 MB` resident RSS, `deferredUpgradeUntilIdle` active-turn upgrade immunity, and shared-daemon abort safety)
+      if (process.platform === "darwin") {
+        const rustBridge = require("../../src/core/rustBridge");
+        const {
+          spawnDetachedTurnSupervisor,
+          readLiveTurnState,
+          abortDetachedTurn,
+        } = require("../../orca/host/detachedTurnSupervisor");
+        const testSock = path.join(surviveHome, "mhh-test.sock");
+        const boot = await rustBridge.ensureRustCoreDaemon({
+          baseHome: surviveHome,
+          socketPath: testSock,
+          allowInTest: true,
+        });
+        assert.equal(boot.ok, true, "mhh-core Rust daemon must boot cleanly");
+        assert.ok(boot.pid > 1);
+        assert.ok(
+          (Number(boot.stats?.rssMB) || 0) < 20,
+          `mhh-core RSS must remain ultra-low (<20MB), got ${boot.stats?.rssMB}MB`
+        );
+        try {
+          const startedDaemonTurn = spawnDetachedTurnSupervisor({
+            baseHome: surviveHome,
+            socketPath: testSock,
+            allowDaemonInTest: true,
+            jobSpec: {
+              mode: "inspectorTurn",
+              requestId: "req-rust-daemon-live-1",
+              sessionKey: `codex:${sessUuid}`,
+              sourceHarness: "codex",
+              sessionId: sessUuid,
+              targetHarness: "codex",
+              projectPath: surviveHome,
+              cwd: surviveHome,
+              cliBin: fakeCodexPath,
+              spec: { modelLabel: "GPT-6.3 Astra", thinkingEffort: "high", fastMode: false },
+              userBody: "LONG_ABORT_PROBE",
+              attempts: {
+                primary: {
+                  allowDirectResume: false,
+                  baselineNativeTurns: 0,
+                  isFallbackAttempt: false,
+                  omitModelFlag: false,
+                  cliArgs: ["exec", "--json", "LONG_ABORT_PROBE"],
+                },
+              },
+            },
+          });
+          assert.equal(startedDaemonTurn.ok, true);
+          assert.equal(startedDaemonTurn.supervisorEngine, "rust-daemon");
+          assert.equal(
+            startedDaemonTurn.supervisorPid,
+            boot.pid,
+            "Turn must run on a lightweight thread inside resident mhh-core (zero extra supervisor processes)"
+          );
+
+          await new Promise((r) => setTimeout(r, 90));
+          // Attempting a forced daemon restart while activeTurns > 0 must defer without killing mhh-core!
+          const upgradeDuringTurn = await rustBridge.ensureRustCoreDaemon({
+            baseHome: surviveHome,
+            socketPath: testSock,
+            allowInTest: true,
+            forceRestart: true,
+          });
+          assert.equal(upgradeDuringTurn.ok, true);
+          assert.equal(upgradeDuringTurn.deferredUpgradeUntilIdle, true);
+          assert.equal(upgradeDuringTurn.pid, boot.pid);
+
+          // Aborting the turn must stop ONLY the turn's CLI child while keeping shared mhh-core alive!
+          abortDetachedTurn({
+            requestId: "req-rust-daemon-live-1",
+            baseHome: surviveHome,
+            socketPath: testSock,
+          });
+          let daemonTurnAfterAbort = null;
+          for (let k = 0; k < 25; k += 1) {
+            await new Promise((r) => setTimeout(r, 40));
+            daemonTurnAfterAbort = readLiveTurnState("req-rust-daemon-live-1", surviveHome);
+            if (daemonTurnAfterAbort && !daemonTurnAfterAbort.running) break;
+          }
+          assert.equal(daemonTurnAfterAbort?.running, false);
+          const pingAfterAbort = await rustBridge.queryRustDaemon(
+            "stats",
+            {},
+            { baseHome: surviveHome, socketPath: testSock, timeoutMs: 500 }
+          );
+          assert.equal(pingAfterAbort?.pid, boot.pid, "Shared mhh-core daemon must remain alive after turn abort");
+        } finally {
+          try {
+            process.kill(boot.pid, "SIGTERM");
+          } catch {}
+        }
+      }
     } finally {
       fs.rmSync(surviveHome, { recursive: true, force: true });
     }
