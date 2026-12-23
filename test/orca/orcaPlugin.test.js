@@ -5520,4 +5520,31 @@ test("v2.8.6 global code review: image-only user turns, Rust depth>7 sibling sea
   assert.match(workerCoreSrc, /env\.ORCA_CLI_COMMAND/);
   const embeddedHostSrc = fs.readFileSync(path.join(__dirname, "../../orca/host/embeddedPrismHost.js"), "utf8");
   assert.match(embeddedHostSrc, /kind\s*===\s*"base64"/);
+
+  // 12) v2.8.13 Zero-Gutter Floating Auto-Hiding Overlay Scrollbars (0px scrollbar track seam across Orca & VS Code)
+  const bridgeCssSrc = fs.readFileSync(path.join(__dirname, "../../orca/panel/orcaNexusBridge.css"), "utf8");
+  const nexusDashCssSrc = fs.readFileSync(path.join(__dirname, "../../media/nexusDashboard.css"), "utf8");
+  const vsSidebarCssSrc = fs.readFileSync(path.join(__dirname, "../../media/agentSessionsSidebar.css"), "utf8");
+  for (const [name, cssText] of [
+    ["orcaPrismClient.js", prismClientSrc],
+    ["orcaNexusBridge.css", bridgeCssSrc],
+    ["nexusDashboard.css", nexusDashCssSrc],
+    ["agentSessionsSidebar.css", vsSidebarCssSrc],
+  ]) {
+    assert.doesNotMatch(
+      cssText,
+      /scrollbar-width:\s*thin/,
+      `${name} must never use scrollbar-width: thin which forces a visible track gutter seam`
+    );
+    assert.doesNotMatch(
+      cssText,
+      /::-webkit-scrollbar\s*\{[^}]*width:\s*[1-9]/,
+      `${name} must never set non-zero ::-webkit-scrollbar width which carves a permanent layout gutter`
+    );
+    assert.match(cssText, /scrollbar-width:\s*none\s*!important/);
+  }
+  assert.match(prismClientSrc, /id\s*=\s*"mhh-orca-floating-scroll-pill"/);
+  assert.match(prismClientSrc, /\.mhh-vault-slide-track\s*\{[\s\S]*?border-right:\s*0;/);
+  assert.match(nexusDashSrc, /hub-floating-scroll-pill/);
+  assert.match(vsSidebarJs, /hub-floating-scroll-pill/);
 });

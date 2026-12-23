@@ -761,5 +761,121 @@
     }
   };
 
+  // 零缝隙悬浮自动隐藏滚动胶囊（同时服务于 Orca 右缘简报抽屉与 VS Code 简报面板，0px 滚动槽占位）
+  (function mountBriefingFloatingScrollPill() {
+    const pill = document.createElement("div");
+    pill.className = "hub-floating-scroll-pill";
+    pill.setAttribute("aria-hidden", "true");
+    document.body.appendChild(pill);
+    let hideTimer = 0;
+    let rafId = 0;
+    let activeTarget = null;
+    let hovering = false;
+    let drag = null;
+
+    const scheduleHide = (ms = 720) => {
+      if (hideTimer) clearTimeout(hideTimer);
+      if (hovering || drag) return;
+      hideTimer = setTimeout(() => {
+        hideTimer = 0;
+        if (!hovering && !drag) pill.classList.remove("is-visible");
+      }, ms);
+    };
+
+    const syncPill = (el) => {
+      const isRoot = !el || el === document || el === document.documentElement || el === document.body;
+      const sc = isRoot ? document.scrollingElement || document.documentElement : el;
+      if (!sc || (!isRoot && !sc.isConnected)) {
+        pill.classList.remove("is-visible");
+        return;
+      }
+      const sh = sc.scrollHeight || 0;
+      const ch = isRoot ? window.innerHeight : sc.clientHeight || 0;
+      if (sh <= ch + 3) {
+        pill.classList.remove("is-visible");
+        return;
+      }
+      const r = isRoot
+        ? { top: 0, right: window.innerWidth, width: window.innerWidth, height: window.innerHeight }
+        : sc.getBoundingClientRect();
+      if (r.width < 48 || r.height < 48) {
+        pill.classList.remove("is-visible");
+        return;
+      }
+      const pad = 3;
+      const trackH = Math.max(24, r.height - pad * 2);
+      const thumbH = Math.max(24, Math.min(Math.round(trackH * 0.82), Math.round((ch / sh) * trackH)));
+      const maxScroll = Math.max(1, sh - ch);
+      const ratio = Math.max(0, Math.min(1, (sc.scrollTop || 0) / maxScroll));
+      const y = Math.round(r.top + pad + ratio * Math.max(0, trackH - thumbH));
+      const x = Math.round(r.right - 7);
+      pill.style.height = `${thumbH}px`;
+      pill.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      pill.classList.add("is-visible");
+      pill._meta = { sc, trackH, thumbH, maxScroll };
+    };
+
+    pill.addEventListener("pointerenter", () => {
+      hovering = true;
+      if (hideTimer) {
+        clearTimeout(hideTimer);
+        hideTimer = 0;
+      }
+    });
+    pill.addEventListener("pointerleave", () => {
+      hovering = false;
+      if (!drag) scheduleHide(420);
+    });
+    pill.addEventListener("pointerdown", (ev) => {
+      const m = pill._meta;
+      if (!m || !m.sc) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      try {
+        pill.setPointerCapture(ev.pointerId);
+      } catch {}
+      pill.classList.add("is-dragging");
+      drag = {
+        id: ev.pointerId,
+        startY: ev.clientY,
+        startTop: m.sc.scrollTop || 0,
+        sc: m.sc,
+        travel: Math.max(1, m.trackH - m.thumbH),
+        maxScroll: m.maxScroll,
+      };
+    });
+    pill.addEventListener("pointermove", (ev) => {
+      if (!drag || ev.pointerId !== drag.id) return;
+      drag.sc.scrollTop = drag.startTop + ((ev.clientY - drag.startY) / drag.travel) * drag.maxScroll;
+      syncPill(drag.sc);
+    });
+    const endDrag = (ev) => {
+      if (!drag || (ev && ev.pointerId !== drag.id)) return;
+      try {
+        if (ev) pill.releasePointerCapture(ev.pointerId);
+      } catch {}
+      drag = null;
+      pill.classList.remove("is-dragging");
+      if (!hovering) scheduleHide(520);
+    };
+    pill.addEventListener("pointerup", endDrag);
+    pill.addEventListener("pointercancel", endDrag);
+
+    window.addEventListener(
+      "scroll",
+      (ev) => {
+        activeTarget = ev.target === document ? document.documentElement : ev.target;
+        if (!rafId) {
+          rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            syncPill(activeTarget);
+          });
+        }
+        scheduleHide(720);
+      },
+      { capture: true, passive: true }
+    );
+  })();
+
   vscode.postMessage({ type: "ready" });
 })();

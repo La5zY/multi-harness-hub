@@ -2,6 +2,10 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.8.13] - 2026-12-23
+
+- **Zero-Gutter Floating Auto-Hiding Overlay Scrollbars Across Orca & VS Code (`0px` Track Seam)**: Eliminated the vertical white scrollbar gutter seam on the right edge of Briefing and across all scrollable panes when using external mice or non-overlay OS scrollbar modes. Replaced layout-occupying `::-webkit-scrollbar { width: 5px/6px }` and `scrollbar-width: thin` rules with `scrollbar-width: none !important` + `0px` WebKit scrollbar suppression, flush right-edge geometry (`border-right: 0` on `.mhh-vault-slide-track` and host `--sidebar` root canvas sync on `nexus.html`), and a GPU-composited floating auto-hiding overlay scroll pill (`#mhh-orca-floating-scroll-pill` / `.hub-floating-scroll-pill`) that floats over content only while scrolling, supports thumb dragging on hover, and fades out cleanly after `720ms`.
+
 ## [2.8.12] - 2026-12-23
 
 - **Far-Right Window Edge Briefing Trigger & Constant-Velocity (`480ms linear`) Calm Motion**: Moves the Briefing hover trigger strictly to the far-right edge of the main Orca window (`winW - 9px`, with `#mhh-orca-briefing-edge-cue` anchored at `winW - 3px`) instead of the divider seam between Center Stage and Right-Sidebar Explorer—eliminating accidental Briefing popups while browsing Explorer or Source Control—and replaces the snappy `320ms cubic-bezier` clip wipe with a calm, constant-velocity `transform: translate3d(...)` `480ms linear` expand/collapse transition while keeping Orca's 40px native right activity rail uncovered for 1-click return to any native panel.

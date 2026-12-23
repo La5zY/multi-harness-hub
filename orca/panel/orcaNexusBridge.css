@@ -4,6 +4,15 @@
   --vscode-editor-font-family: var(--mhh-host-font-mono, var(--default-mono-font-family, var(--orca-font-mono, "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace)));
 }
 
+html:has(> body.orca-host-body) {
+  background-color: var(--mhh-host-sidebar, var(--mhh-host-bg, #14171d));
+  scrollbar-width: none !important;
+  overflow-x: hidden;
+}
+html:has(> body.vscode-light.orca-host-body) {
+  background-color: var(--mhh-host-sidebar, var(--mhh-host-bg, #f5f8fe));
+}
+
 body.orca-host-body {
   --font-sans: var(--vscode-font-family);
   --font-serif: var(--mhh-host-font-sans, Georgia, "New York", "Iowan Old Style", "Songti SC", "Noto Serif SC", serif);
@@ -240,36 +249,18 @@ body.vscode-light.orca-host-body .changes-panel {
   box-shadow: none;
 }
 
-/* Auto-hiding macOS overlay scrollbars: zero gutter track, completely invisible at rest, subtle 5px glass pill only while scrolling */
+/* Zero-gutter floating auto-hiding overlay scrollbars: 0px track reservation, zero white seam on Briefing right edge */
+html,
+body,
+* {
+  scrollbar-width: none !important;
+}
 ::-webkit-scrollbar,
 *::-webkit-scrollbar {
-  width: 5px !important;
-  height: 5px !important;
+  width: 0 !important;
+  height: 0 !important;
+  display: none !important;
   background: transparent !important;
-}
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner,
-*::-webkit-scrollbar-track,
-*::-webkit-scrollbar-corner {
-  background: transparent !important;
-  border: 0 !important;
-}
-::-webkit-scrollbar-thumb,
-*::-webkit-scrollbar-thumb {
-  background: transparent !important;
-  border-radius: 999px !important;
-}
-html[data-mhh-scrolling="1"]::-webkit-scrollbar-thumb,
-html[data-mhh-scrolling="1"] ::-webkit-scrollbar-thumb,
-[data-mhh-scrolling="1"]::-webkit-scrollbar-thumb,
-*::-webkit-scrollbar-thumb:active {
-  background: rgba(148, 168, 206, 0.34) !important;
-}
-body.vscode-light [data-mhh-scrolling="1"]::-webkit-scrollbar-thumb,
-html[data-mhh-scrolling="1"] body.vscode-light::-webkit-scrollbar-thumb,
-html[data-mhh-scrolling="1"] body.vscode-light ::-webkit-scrollbar-thumb,
-body.vscode-light *::-webkit-scrollbar-thumb:active {
-  background: rgba(76, 98, 148, 0.28) !important;
 }
 
 .orca-proj-trigger {

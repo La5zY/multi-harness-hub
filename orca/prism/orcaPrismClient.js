@@ -1484,9 +1484,9 @@
       flex-direction: column;
       overflow: hidden;
       border-left: 1px solid var(--mhh-border, rgba(255, 255, 255, 0.1));
-      border-right: 1px solid var(--mhh-border, rgba(255, 255, 255, 0.08));
+      border-right: 0;
       border-top: 1px solid var(--mhh-border, rgba(255, 255, 255, 0.08));
-      background: var(--mhh-surface-bg, var(--sidebar, var(--background, #14171d)));
+      background: var(--mhh-sidebar-bg, var(--sidebar, var(--background, #14171d)));
       transform: translate3d(100%, 0, 0);
       will-change: transform;
       transition: transform 480ms linear;
@@ -1494,7 +1494,7 @@
     }
     html[data-mhh-theme="light"] .mhh-vault-slide-track,
     html.light .mhh-vault-slide-track {
-      background: var(--mhh-surface-bg, var(--sidebar, var(--background, #f6f8fd)));
+      background: var(--mhh-sidebar-bg, var(--sidebar, var(--background, #f5f8fe)));
       border-color: var(--mhh-border, rgba(15, 23, 42, 0.11));
     }
     #mhh-orca-vault-deck.is-open .mhh-vault-slide-track {
@@ -1853,30 +1853,52 @@
       line-height: 1.3;
     }
 
-    /* Auto-hiding macOS overlay scrollbars across the entire Orca workbench: zero gutter track, completely hidden at rest, subtle 5px glass thumb only while scrolling */
+    /* Zero-gutter floating auto-hiding overlay scrollbars across the entire Orca workbench: 0px reserved track seam even with external mice */
+    html,
+    body,
+    * {
+      scrollbar-width: none !important;
+    }
+    ::-webkit-scrollbar,
     *::-webkit-scrollbar {
-      width: 5px;
-      height: 5px;
+      width: 0 !important;
+      height: 0 !important;
+      display: none !important;
       background: transparent !important;
     }
-    *::-webkit-scrollbar-track,
-    *::-webkit-scrollbar-corner {
-      background: transparent !important;
-      border: 0 !important;
-    }
-    *::-webkit-scrollbar-thumb {
-      background: transparent !important;
+    #mhh-orca-floating-scroll-pill {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 4.5px;
+      height: 32px;
       border-radius: 999px;
+      background: rgba(160, 176, 206, 0.38);
+      z-index: 2147483640;
+      opacity: 0;
+      pointer-events: none;
+      cursor: default;
+      will-change: transform, opacity;
+      transition: opacity 220ms ease, width 120ms ease, background-color 120ms ease;
     }
-    html[data-mhh-scrolling="1"] ::-webkit-scrollbar-thumb,
-    [data-mhh-scrolling="1"]::-webkit-scrollbar-thumb,
-    *::-webkit-scrollbar-thumb:active {
-      background: rgba(148, 168, 206, 0.34) !important;
+    #mhh-orca-floating-scroll-pill.is-visible {
+      opacity: 1;
+      pointer-events: auto;
     }
-    html.light [data-mhh-scrolling="1"]::-webkit-scrollbar-thumb,
-    html.light[data-mhh-scrolling="1"] ::-webkit-scrollbar-thumb,
-    html.light *::-webkit-scrollbar-thumb:active {
-      background: rgba(76, 98, 148, 0.28) !important;
+    #mhh-orca-floating-scroll-pill:hover,
+    #mhh-orca-floating-scroll-pill.is-dragging {
+      width: 6px;
+      background: rgba(176, 194, 226, 0.58);
+    }
+    html[data-mhh-theme="light"] #mhh-orca-floating-scroll-pill,
+    html.light #mhh-orca-floating-scroll-pill {
+      background: rgba(71, 85, 118, 0.28);
+    }
+    html[data-mhh-theme="light"] #mhh-orca-floating-scroll-pill:hover,
+    html[data-mhh-theme="light"] #mhh-orca-floating-scroll-pill.is-dragging,
+    html.light #mhh-orca-floating-scroll-pill:hover,
+    html.light #mhh-orca-floating-scroll-pill.is-dragging {
+      background: rgba(51, 65, 98, 0.48);
     }
 
     /* Symbiotic Liquid Glass & Native Orca Styling */
@@ -4792,7 +4814,7 @@
       gap: 6px;
       max-height: 320px;
       overflow-y: auto;
-      scrollbar-width: thin;
+      scrollbar-width: none;
       color: var(--mhh-muted);
       font-size: 12px;
       font-weight: 400;
@@ -4828,7 +4850,7 @@
       gap: 5px;
       max-height: 290px;
       overflow-y: auto;
-      scrollbar-width: thin;
+      scrollbar-width: none;
       padding: 2px 2px;
       border-radius: 0;
       border: 0;
@@ -5329,7 +5351,7 @@
       max-width: calc(100% - 24px);
       max-height: 248px;
       overflow-y: auto;
-      scrollbar-width: thin;
+      scrollbar-width: none;
       z-index: 90;
       padding: 8px;
       border-radius: 12px;
@@ -8053,6 +8075,13 @@
             try { localStorage.setItem("pwc-theme", ${JSON.stringify(themeStr)}); } catch {}
             document.documentElement.classList.toggle("dark", ${isDark});
             document.documentElement.classList.toggle("light", ${!isDark});
+            let st = document.getElementById("mhh-pwc-zero-gutter-scroll");
+            if (!st) {
+              st = document.createElement("style");
+              st.id = "mhh-pwc-zero-gutter-scroll";
+              st.textContent = "html, body, * { scrollbar-width: none !important; } ::-webkit-scrollbar, *::-webkit-scrollbar { width: 0 !important; height: 0 !important; display: none !important; }";
+              (document.head || document.documentElement).appendChild(st);
+            }
           })();`,
           true
         )
@@ -8416,17 +8445,19 @@
 
     if (rightPanelOpen && rColRect) {
       const rPanelRect = rightPanel ? rightPanel.getBoundingClientRect() : rColRect;
-      drawerWidth = Math.round(rColRect.width);
+      const rightEdgePx = firstActLeft > 240 ? Math.ceil(firstActLeft) : Math.ceil(rColRect.right);
+      drawerLeft = Math.floor(rColRect.left);
+      drawerWidth = Math.max(200, rightEdgePx - drawerLeft);
       cachedOrcaRightSidebarWidth = drawerWidth;
-      drawerLeft = Math.round(rColRect.left);
-      drawerTop = Math.max(34, Math.round(rPanelRect.top || 36));
-      drawerHeight = Math.max(200, Math.round(rColRect.bottom - drawerTop));
+      drawerTop = Math.max(34, Math.floor(rPanelRect.top || 36));
+      drawerHeight = Math.max(200, Math.ceil(rColRect.bottom) - drawerTop);
     } else {
       const stRect = stageCol ? stageCol.getBoundingClientRect() : null;
+      const rightEdgePx = Math.ceil(rightDockEdge);
       const targetW = Math.max(320, Math.round(cachedOrcaRightSidebarWidth || 456));
-      drawerWidth = Math.min(targetW, Math.max(300, rightDockEdge - 64));
-      drawerLeft = Math.round(rightDockEdge - drawerWidth);
-      const bottomY = stRect && stRect.bottom > 200 ? Math.round(stRect.bottom) : winH - 24;
+      drawerWidth = Math.min(targetW, Math.max(300, rightEdgePx - 64));
+      drawerLeft = rightEdgePx - drawerWidth;
+      const bottomY = stRect && stRect.bottom > 200 ? Math.ceil(stRect.bottom) : winH - 24;
       drawerTop = 36;
       drawerHeight = Math.max(200, bottomY - drawerTop);
     }
@@ -25769,20 +25800,121 @@
   }
   window.addEventListener("keydown", onWindowKeydown, true);
 
-  // 自动隐藏滚动条状态驱动：仅在真实滚动发生的 700ms 内显露 5px 半透滑块，静止态 100% 隐形
-  const scrollHideTimers = new WeakMap();
+  // [ZH] 零缝隙悬浮自动隐藏滚动指示器：彻底消除任何滚动槽占位白边，仅在真实垂直滚动时浮现 4.5px 半透胶囊并支持拖拽，静止 720ms 后丝滑隐去
+  // [EN] Zero-gutter floating auto-hiding overlay scroll pill: 0px reserved track seam, floats over the active scroller during scroll, supports thumb dragging, fades out after 720ms
+  const floatingScrollPill = document.createElement("div");
+  floatingScrollPill.id = "mhh-orca-floating-scroll-pill";
+  floatingScrollPill.setAttribute("aria-hidden", "true");
+  document.body.appendChild(floatingScrollPill);
+  let activeFloatingScrollEl = null;
+  let floatingScrollHideTimer = 0;
+  let floatingScrollRaf = 0;
+  let isHoveringScrollPill = false;
+  let scrollPillDragState = null;
+
+  function scheduleFloatingScrollPillHide(delayMs = 720) {
+    if (floatingScrollHideTimer) window.clearTimeout(floatingScrollHideTimer);
+    if (isHoveringScrollPill || scrollPillDragState) return;
+    floatingScrollHideTimer = window.setTimeout(() => {
+      floatingScrollHideTimer = 0;
+      if (!isHoveringScrollPill && !scrollPillDragState) {
+        floatingScrollPill.classList.remove("is-visible");
+      }
+    }, delayMs);
+  }
+
+  function syncFloatingScrollPillGeometry(el) {
+    if (!el || (el !== document.documentElement && el !== document.body && !el.isConnected)) {
+      floatingScrollPill.classList.remove("is-visible");
+      return;
+    }
+    const isRoot = el === document.documentElement || el === document.body;
+    const scrollEl = isRoot ? document.scrollingElement || document.documentElement : el;
+    const scrollH = scrollEl.scrollHeight || 0;
+    const clientH = isRoot ? window.innerHeight : scrollEl.clientHeight || 0;
+    if (scrollH <= clientH + 3) {
+      floatingScrollPill.classList.remove("is-visible");
+      return;
+    }
+    const rect = isRoot
+      ? { top: 0, right: window.innerWidth, width: window.innerWidth, height: window.innerHeight }
+      : scrollEl.getBoundingClientRect();
+    if (rect.width < 48 || rect.height < 48) {
+      floatingScrollPill.classList.remove("is-visible");
+      return;
+    }
+    const pad = 3;
+    const trackH = Math.max(24, rect.height - pad * 2);
+    const thumbH = Math.max(24, Math.min(Math.round(trackH * 0.82), Math.round((clientH / scrollH) * trackH)));
+    const maxScroll = Math.max(1, scrollH - clientH);
+    const ratio = Math.max(0, Math.min(1, (scrollEl.scrollTop || 0) / maxScroll));
+    const y = Math.round(rect.top + pad + ratio * Math.max(0, trackH - thumbH));
+    const x = Math.round(rect.right - 7);
+    floatingScrollPill.style.height = `${thumbH}px`;
+    floatingScrollPill.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    floatingScrollPill.classList.add("is-visible");
+    floatingScrollPill._trackMeta = { scrollEl, trackH, thumbH, maxScroll };
+  }
+
+  floatingScrollPill.addEventListener("pointerenter", () => {
+    isHoveringScrollPill = true;
+    if (floatingScrollHideTimer) {
+      window.clearTimeout(floatingScrollHideTimer);
+      floatingScrollHideTimer = 0;
+    }
+  });
+  floatingScrollPill.addEventListener("pointerleave", () => {
+    isHoveringScrollPill = false;
+    if (!scrollPillDragState) scheduleFloatingScrollPillHide(420);
+  });
+  floatingScrollPill.addEventListener("pointerdown", (ev) => {
+    const meta = floatingScrollPill._trackMeta;
+    if (!meta || !meta.scrollEl) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    try {
+      floatingScrollPill.setPointerCapture(ev.pointerId);
+    } catch {}
+    floatingScrollPill.classList.add("is-dragging");
+    scrollPillDragState = {
+      pointerId: ev.pointerId,
+      startY: ev.clientY,
+      startScrollTop: meta.scrollEl.scrollTop || 0,
+      scrollEl: meta.scrollEl,
+      travel: Math.max(1, meta.trackH - meta.thumbH),
+      maxScroll: meta.maxScroll,
+    };
+  });
+  floatingScrollPill.addEventListener("pointermove", (ev) => {
+    if (!scrollPillDragState || ev.pointerId !== scrollPillDragState.pointerId) return;
+    const dy = ev.clientY - scrollPillDragState.startY;
+    scrollPillDragState.scrollEl.scrollTop =
+      scrollPillDragState.startScrollTop + (dy / scrollPillDragState.travel) * scrollPillDragState.maxScroll;
+    syncFloatingScrollPillGeometry(scrollPillDragState.scrollEl);
+  });
+  function endScrollPillDrag(ev) {
+    if (!scrollPillDragState || (ev && ev.pointerId !== scrollPillDragState.pointerId)) return;
+    try {
+      if (ev) floatingScrollPill.releasePointerCapture(ev.pointerId);
+    } catch {}
+    scrollPillDragState = null;
+    floatingScrollPill.classList.remove("is-dragging");
+    if (!isHoveringScrollPill) scheduleFloatingScrollPillHide(520);
+  }
+  floatingScrollPill.addEventListener("pointerup", endScrollPillDrag);
+  floatingScrollPill.addEventListener("pointercancel", endScrollPillDrag);
+
   function onWindowScrollCapture(ev) {
     const t = ev.target === document ? document.documentElement : ev.target;
     if (!(t instanceof Element)) return;
-    t.setAttribute("data-mhh-scrolling", "1");
-    const prev = scrollHideTimers.get(t);
-    if (prev) clearTimeout(prev);
-    scrollHideTimers.set(
-      t,
-      setTimeout(() => {
-        t.removeAttribute("data-mhh-scrolling");
-      }, 700)
-    );
+    activeFloatingScrollEl = t;
+    if (!floatingScrollRaf) {
+      floatingScrollRaf = window.requestAnimationFrame(() => {
+        floatingScrollRaf = 0;
+        if (activeFloatingScrollEl) syncFloatingScrollPillGeometry(activeFloatingScrollEl);
+      });
+    }
+    scheduleFloatingScrollPillHide(720);
   }
   window.addEventListener("scroll", onWindowScrollCapture, { capture: true, passive: true });
 
@@ -26559,6 +26691,9 @@
       delete rwEl.dataset.mhhRewrittenUnknown;
     }
     hideTurnDiffHoverCard();
+    if (floatingScrollHideTimer) window.clearTimeout(floatingScrollHideTimer);
+    if (floatingScrollRaf) window.cancelAnimationFrame(floatingScrollRaf);
+    floatingScrollPill.remove();
     turnDiffHoverCardEl.remove();
     modelEffortPopover.remove();
     stageDropHalo.remove();

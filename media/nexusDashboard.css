@@ -75,14 +75,47 @@ html, body {
   display: none !important;
 }
 
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb {
-  background: var(--vscode-scrollbarSlider-background, var(--ed-scroll));
-  border-radius: 999px;
+/* Zero-gutter floating auto-hiding overlay scrollbars across Orca & VS Code Briefing */
+html,
+body,
+* {
+  scrollbar-width: none !important;
 }
-::-webkit-scrollbar-thumb:hover {
-  background: var(--vscode-scrollbarSlider-hoverBackground, var(--ed-scroll-hover));
+::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  width: 0 !important;
+  height: 0 !important;
+  display: none !important;
+}
+.hub-floating-scroll-pill {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 4.5px;
+  height: 32px;
+  border-radius: 999px;
+  background: var(--vscode-scrollbarSlider-background, rgba(160, 176, 206, 0.36));
+  z-index: 2147483640;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  transition: opacity 220ms ease, width 120ms ease, background-color 120ms ease;
+}
+.hub-floating-scroll-pill.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.hub-floating-scroll-pill:hover,
+.hub-floating-scroll-pill.is-dragging {
+  width: 6px;
+  background: var(--vscode-scrollbarSlider-hoverBackground, rgba(176, 194, 226, 0.56));
+}
+:is(body.vscode-light, body.vscode-high-contrast-light) .hub-floating-scroll-pill {
+  background: var(--vscode-scrollbarSlider-background, rgba(71, 85, 118, 0.28));
+}
+:is(body.vscode-light, body.vscode-high-contrast-light) .hub-floating-scroll-pill:hover,
+:is(body.vscode-light, body.vscode-high-contrast-light) .hub-floating-scroll-pill.is-dragging {
+  background: var(--vscode-scrollbarSlider-hoverBackground, rgba(51, 65, 98, 0.46));
 }
 
 /* Liquid Glass 专属光学层：深色石板灰蓝柔雾 / 浅色冰川晴空微网格 */

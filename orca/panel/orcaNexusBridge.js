@@ -95,33 +95,7 @@
     }
   }
 
-  // 滚动时短暂浮现极细毛玻璃滚动条，静止 700ms 后完全隐匿
-  const scrollHideTimers = new WeakMap();
-  let rootScrollTimer = 0;
-  window.addEventListener(
-    "scroll",
-    (ev) => {
-      const tgt = ev.target;
-      if (tgt === document || tgt === document.documentElement || tgt === document.body) {
-        document.documentElement.setAttribute("data-mhh-scrolling", "1");
-        if (rootScrollTimer) clearTimeout(rootScrollTimer);
-        rootScrollTimer = setTimeout(() => {
-          document.documentElement.removeAttribute("data-mhh-scrolling");
-        }, 700);
-      } else if (tgt instanceof Element) {
-        tgt.setAttribute("data-mhh-scrolling", "1");
-        const prev = scrollHideTimers.get(tgt);
-        if (prev) clearTimeout(prev);
-        scrollHideTimers.set(
-          tgt,
-          setTimeout(() => {
-            tgt.removeAttribute("data-mhh-scrolling");
-          }, 700)
-        );
-      }
-    },
-    { capture: true, passive: true }
-  );
+  // 滚动条由 `nexusDashboard.js` 零缝隙悬浮胶囊（`.hub-floating-scroll-pill`）统一渲染并自动淡出，此处不保留任何占位滚动槽逻辑
 
   // 在 Orca 无外网权限的插件面板帧内，通过 trusted-worker 安全拉取并缓存 Briefing 栅格封面图（彻底消除 img-src CSP 拦截）
   if (SURFACE === "nexus" && typeof orcaApi?.plugin?.request === "function") {
