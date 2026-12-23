@@ -786,11 +786,18 @@ function spawnDetachedTurnSupervisor({
   };
 }
 
+const _launchedTurnWorkerJobs = new Set();
+
 /**
- * [ZH] 独立后台守护子进程主执行体（脱离任何 IDE 父进程独立运行直至本轮回复完整落盘）
- * [EN] Standalone detached worker process execution body
+ * [ZH] 独立后台守护子进程主执行体（脱离任何 IDE 父进程独立运行直至本轮回复完整落盘，带单进程幂等锁防止重复拉起）
+ * [EN] Standalone detached worker process execution body (idempotency-guarded against duplicate invocation)
  */
 function runDetachedTurnWorkerFromJobFile(jobPath) {
+  const resolvedJobKey = jobPath ? path.resolve(String(jobPath)) : "";
+  if (resolvedJobKey) {
+    if (_launchedTurnWorkerJobs.has(resolvedJobKey)) return;
+    _launchedTurnWorkerJobs.add(resolvedJobKey);
+  }
   try {
     process.on("SIGHUP", () => {});
   } catch {}

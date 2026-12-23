@@ -213,11 +213,8 @@ function buildStandalonePrismDaemonCjsBundle() {
     "const __bundleFilename = __filename;",
     "const __bundleDirname = __dirname;",
     renderModuleRegistryRuntime(modules),
-    `const __daemon = __loadModule(${JSON.stringify(daemonId)}, true);`,
+    `const __daemon = __loadModule(${JSON.stringify(daemonId)}, require.main === module);`,
     "module.exports = __daemon;",
-    "if (require.main === module && typeof __daemon.runStandaloneDaemon === 'function') {",
-    "  __daemon.runStandaloneDaemon();",
-    "}",
     "",
   ].join("\n");
 }
@@ -235,12 +232,8 @@ function buildStandaloneTurnWorkerCjsBundle() {
     "const __bundleFilename = __filename;",
     "const __bundleDirname = __dirname;",
     renderModuleRegistryRuntime(modules),
-    `const __turnWorker = __loadModule(${JSON.stringify(workerId)}, true);`,
+    `const __turnWorker = __loadModule(${JSON.stringify(workerId)}, require.main === module);`,
     "module.exports = __turnWorker;",
-    "if (require.main === module && process.argv.includes('--turn-worker')) {",
-    "  const idx = process.argv.indexOf('--turn-worker');",
-    "  __turnWorker.runDetachedTurnWorkerFromJobFile(process.argv[idx + 1] || '');",
-    "}",
     "",
   ].join("\n");
 }

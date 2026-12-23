@@ -3998,11 +3998,17 @@ test("v2.7.0 multi-vendor synced attachments gallery, Center-Workspace Overview 
 
   // 2) Screenshot 2 & Screenshot 3 UI structure contracts in orcaPrismClient.js
   const clientCode = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
-  // Screenshot 2: 68x68px rounded-12px square thumbnail tile mounted BEFORE bubble (`wrap.appendChild(strip)` before `wrap.appendChild(bubble)`)
+  // Screenshot 2: 68x68px rounded-12px square thumbnail tile mounted BEFORE bubble (`insertAfterAnchor(strip, ...)` before `insertAfterAnchor(bubble, strip || ...)`)
   assert.match(clientCode, /\.mhh-turn-att-card\.is-image-tile\s*\{[\s\S]*?width:\s*68px[\s\S]*?height:\s*68px[\s\S]*?border-radius:\s*12px/);
-  const stripAppendIdx = clientCode.indexOf("wrap.appendChild(strip);");
-  const bubbleAppendIdx = clientCode.indexOf("wrap.appendChild(bubble);", stripAppendIdx > 0 ? stripAppendIdx - 20 : 0);
-  assert.ok(stripAppendIdx > 0 && bubbleAppendIdx > stripAppendIdx, "Attachment thumbnail strip must render directly ABOVE the user message bubble");
+  const stripMountIdx = clientCode.indexOf("insertAfterAnchor(strip, cot || roleLbl);");
+  const bubbleMountIdx = clientCode.indexOf(
+    "insertAfterAnchor(bubble, strip || cot || roleLbl);",
+    stripMountIdx > 0 ? stripMountIdx - 20 : 0
+  );
+  assert.ok(
+    stripMountIdx > 0 && bubbleMountIdx > stripMountIdx,
+    "Attachment thumbnail strip must render directly ABOVE the user message bubble"
+  );
   // Screenshot 3 -> v2.8.2 Just-in-Time Floating Turn Diff Hover Card mounted strictly inside threadInspector (Center Workspace) with position: absolute
   assert.match(clientCode, /#mhh-orca-turn-diff-hover-card\s*\{[\s\S]*?position:\s*absolute;/);
   assert.match(clientCode, /threadInspector\.appendChild\(turnDiffHoverCardEl\)/);
@@ -4762,7 +4768,7 @@ test("v2.8.1 real POSIX flock direct resume, live mid-stream text CoT + plan che
   assert.match(workerSrc, /isFileFlockHeld\(lockFile/);
 
   const clientSrc = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
-  assert.match(clientSrc, /function replaceTurnElementPreservingScroll\(/);
+  assert.match(clientSrc, /function syncTurnDomElement\(/);
   assert.match(clientSrc, /mhh-ti-cot-dual/);
   assert.match(clientSrc, /\.mhh-ti-cot\.is-expanded\s+\.mhh-ti-cot-diff-pill\s*\{\s*display:\s*none\s*!important;\s*\}/);
   assert.match(clientSrc, /const historicalChecklist = !isLiveFrontier \? turnChecklist : \[\];/);
@@ -5830,5 +5836,464 @@ if (isLongAbortTest) {
     } finally {
       fs.rmSync(surviveHome, { recursive: true, force: true });
     }
+  }
+});
+
+test("v2.8.16 systemic anti-flicker audit: zero-unmount syncTurnDomElement, GPU-isolated breathing keyframes, phase-locked dots, hover-safe sidebar/HUD/composer gating, and single-flight standalone worker bundle", async () => {
+  const vm = require("node:vm");
+  const clientPath = path.join(__dirname, "../../orca/prism/orcaPrismClient.js");
+  const vsCssPath = path.join(__dirname, "../../media/agentSessionsSidebar.css");
+  const builderPath = path.join(__dirname, "../../scripts/build-orca-plugin.js");
+  const clientSrc = fs.readFileSync(clientPath, "utf8");
+  const vsCssSrc = fs.readFileSync(vsCssPath, "utf8");
+
+  // 1) GPU compositor layer isolation & zero per-frame box-shadow repaint across both Orca & VS Code
+  const orcaKeyframeMatch = clientSrc.match(/@keyframes\s+mhhHubBreathe\s*\{[\s\S]*?\n\s{4}\}/);
+  assert.ok(orcaKeyframeMatch, "@keyframes mhhHubBreathe must exist in orcaPrismClient.js");
+  assert.doesNotMatch(
+    orcaKeyframeMatch[0],
+    /box-shadow\s*:/,
+    "@keyframes mhhHubBreathe must NOT animate box-shadow per frame (causes 60fps main-thread repaints & Retina subpixel-AA bleed)"
+  );
+  assert.match(orcaKeyframeMatch[0], /translate3d\(0,\s*0,\s*0\)\s*scale\(/);
+
+  const vsKeyframeMatch = vsCssSrc.match(/@keyframes\s+hub-breathe\s*\{[\s\S]*?\n\}/);
+  assert.ok(vsKeyframeMatch, "@keyframes hub-breathe must exist in agentSessionsSidebar.css");
+  assert.doesNotMatch(
+    vsKeyframeMatch[0],
+    /box-shadow\s*:/,
+    "@keyframes hub-breathe must NOT animate box-shadow per frame in VS Code"
+  );
+  assert.match(vsKeyframeMatch[0], /translate3d\(0,\s*0,\s*0\)\s*scale\(/);
+  assert.match(vsCssSrc, /:is\(\.status-dot,\s*\.proj-dirty-dot\)\.running\s*\{[\s\S]*?will-change:\s*transform,\s*opacity;/);
+
+  // 2) Native Orca green-dot selector strictly requires :empty:not(button):not(a) & `.mhh-ti-turn-actions` has zero transform stacking context
+  assert.match(clientSrc, /\[data-worktree-card-status-slot\]\s+\.rounded-full:empty:not\(button\):not\(a\)/);
+  assert.doesNotMatch(clientSrc, /\[data-worktree-card-status-slot\]\s+\.rounded-full\s*,/);
+  const turnActionsCssMatch = clientSrc.match(/\.mhh-ti-turn-actions\s*\{[^}]*\}/);
+  assert.ok(turnActionsCssMatch);
+  assert.doesNotMatch(
+    turnActionsCssMatch[0],
+    /transform\s*:/,
+    ".mhh-ti-turn-actions must use pure opacity transition without transform stacking context so Copy glyphs keep native LCD subpixel AA"
+  );
+
+  // 3) Unified wall-clock phase-synced dot factory (`createSyncedBreathDot`) — zero ad-hoc `.className = "mhh-breath-dot"` sites
+  const rawDotClassSites = clientSrc.match(/\.className\s*=\s*"mhh-breath-dot"/g) || [];
+  assert.equal(
+    rawDotClassSites.length,
+    1,
+    "Every breathing dot in orcaPrismClient.js must route through createSyncedBreathDot for unified 2100ms wall-clock phase"
+  );
+  assert.doesNotMatch(clientSrc, /function replaceTurnElementPreservingScroll\(/);
+
+  // 4) Execute `syncTurnDomElement` & `populateLiveExecutionHud` against a lightweight DOM harness to prove ZERO DOM node replacement for `.mhh-ti-turn`, `.mhh-breath-dot`, `.mhh-ti-cot-diff-pill`, and `.mhh-ti-turn-actions` (`Copy`) across streaming thoughts, tool edits, and growing reply tokens
+  const makeMiniDom = () => {
+    class MiniNode {
+      constructor(tag) {
+        this.tagName = String(tag || "DIV").toUpperCase();
+        this.nodeName = this.tagName;
+        this.nodeType = tag === "#fragment" ? 11 : tag === "#text" ? 3 : 1;
+        this.children = [];
+        this.parentNode = null;
+        this.style = {};
+        this.dataset = {};
+        this.attributes = new Map();
+        this.listeners = new Map();
+        this._className = "";
+        this._innerHTML = "";
+        this._textContent = "";
+        this.hidden = false;
+        this.scrollTop = 0;
+        this.scrollHeight = 200;
+        this.clientHeight = 120;
+        const self = this;
+        this.classList = {
+          _set() {
+            return new Set(String(self._className || "").split(/\s+/).filter(Boolean));
+          },
+          add(...cls) {
+            const s = this._set();
+            for (const c of cls) if (c) s.add(c);
+            self._className = [...s].join(" ");
+          },
+          remove(...cls) {
+            const s = this._set();
+            for (const c of cls) s.delete(c);
+            self._className = [...s].join(" ");
+          },
+          toggle(c, force) {
+            const s = this._set();
+            const on = typeof force === "boolean" ? force : !s.has(c);
+            if (on) s.add(c);
+            else s.delete(c);
+            self._className = [...s].join(" ");
+            return on;
+          },
+          contains(c) {
+            return this._set().has(c);
+          },
+        };
+      }
+      get className() {
+        return this._className;
+      }
+      set className(v) {
+        this._className = String(v || "");
+      }
+      get parentElement() {
+        return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+      }
+      get isConnected() {
+        let p = this.parentNode;
+        while (p) {
+          if (p.isRootStream) return true;
+          p = p.parentNode;
+        }
+        return Boolean(this.isRootStream);
+      }
+      get childElementCount() {
+        return this.children.filter((c) => c.nodeType === 1).length;
+      }
+      get firstElementChild() {
+        return this.children.find((c) => c.nodeType === 1) || null;
+      }
+      get nextElementSibling() {
+        if (!this.parentNode) return null;
+        const sibs = this.parentNode.children;
+        const idx = sibs.indexOf(this);
+        for (let i = idx + 1; i < sibs.length; i += 1) {
+          if (sibs[i].nodeType === 1) return sibs[i];
+        }
+        return null;
+      }
+      get textContent() {
+        if (this.nodeType === 3) return this._textContent;
+        if (this.children.length === 0) return this._textContent;
+        return this.children.map((c) => c.textContent).join("");
+      }
+      set textContent(v) {
+        this.children = [];
+        this._innerHTML = "";
+        this._textContent = String(v ?? "");
+      }
+      get innerHTML() {
+        return this._innerHTML;
+      }
+      set innerHTML(v) {
+        this.children = [];
+        this._textContent = "";
+        this._innerHTML = String(v ?? "");
+        const spanMatch = /<span>([^<]*)<\/span>/.exec(this._innerHTML);
+        if (spanMatch) this._textContent = spanMatch[1];
+      }
+      setAttribute(k, v) {
+        this.attributes.set(k, String(v));
+      }
+      getAttribute(k) {
+        return this.attributes.has(k) ? this.attributes.get(k) : null;
+      }
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+      }
+      click() {
+        for (const fn of this.listeners.get("click") || []) {
+          fn({ stopPropagation() {}, preventDefault() {} });
+        }
+      }
+      _detachFromParent() {
+        if (this.parentNode) {
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          this.parentNode = null;
+        }
+      }
+      appendChild(node) {
+        if (!node) return node;
+        if (node.nodeType === 11) {
+          for (const ch of [...node.children]) this.appendChild(ch);
+          return node;
+        }
+        node._detachFromParent();
+        node.parentNode = this;
+        this.children.push(node);
+        return node;
+      }
+      append(...nodes) {
+        for (const n of nodes) {
+          if (typeof n === "string") {
+            const t = new MiniNode("#text");
+            t._textContent = n;
+            this.appendChild(t);
+          } else if (n) {
+            this.appendChild(n);
+          }
+        }
+      }
+      prepend(node) {
+        node._detachFromParent();
+        node.parentNode = this;
+        this.children.unshift(node);
+      }
+      after(node) {
+        if (!this.parentNode) return;
+        node._detachFromParent();
+        const idx = this.parentNode.children.indexOf(this);
+        node.parentNode = this.parentNode;
+        this.parentNode.children.splice(idx + 1, 0, node);
+      }
+      insertBefore(node, ref) {
+        if (!ref) return this.appendChild(node);
+        node._detachFromParent();
+        const idx = this.children.indexOf(ref);
+        node.parentNode = this;
+        if (idx >= 0) this.children.splice(idx, 0, node);
+        else this.children.push(node);
+        return node;
+      }
+      replaceChildren(...nodes) {
+        for (const c of this.children) c.parentNode = null;
+        this.children = [];
+        this._innerHTML = "";
+        this._textContent = "";
+        this.append(...nodes);
+      }
+      remove() {
+        this._detachFromParent();
+      }
+      insertAdjacentHTML(_pos, html) {
+        const sp = new MiniNode("span");
+        sp.innerHTML = html;
+        this.appendChild(sp);
+      }
+      matchesSimple(sel) {
+        const clean = sel.trim();
+        if (clean === '[data-cot-lead-slot="1"]') return this.dataset.cotLeadSlot === "1";
+        if (clean === '[data-turn-action="copy"]') return this.dataset.turnAction === "copy";
+        if (clean.startsWith(".")) {
+          const classes = clean.split(".").filter(Boolean);
+          return classes.every((c) => this.classList.contains(c));
+        }
+        return false;
+      }
+      querySelector(sel) {
+        const trimmed = sel.trim();
+        if (trimmed.startsWith(":scope > ")) {
+          const sub = trimmed.slice(":scope > ".length).trim();
+          for (const ch of this.children) {
+            if (ch.nodeType === 1 && ch.matchesSimple(sub)) return ch;
+          }
+          return null;
+        }
+        const visit = (root) => {
+          for (const ch of root.children) {
+            if (ch.nodeType !== 1) continue;
+            if (ch.matchesSimple(trimmed)) return ch;
+            const hit = visit(ch);
+            if (hit) return hit;
+          }
+          return null;
+        };
+        return visit(this);
+      }
+    }
+    return {
+      MiniNode,
+      document: {
+        createElement: (tag) => new MiniNode(tag),
+        createDocumentFragment: () => new MiniNode("#fragment"),
+      },
+    };
+  };
+
+  const syncStart = clientSrc.indexOf("function populateLiveExecutionHud(");
+  const syncEnd = clientSrc.indexOf("const activeInspectorStreamsBySessionKey = new Map();");
+  assert.ok(syncStart > 0 && syncEnd > syncStart);
+  const extractedReconcilerBlock = clientSrc.slice(syncStart, syncEnd);
+
+  const { MiniNode, document: miniDoc } = makeMiniDom();
+  let copiedClipboardPayload = "";
+  const sandbox = {
+    document: miniDoc,
+    window: { setTimeout: () => 1, clearTimeout: () => {} },
+    navigator: {
+      clipboard: {
+        writeText: async (txt) => {
+          copiedClipboardPayload = txt;
+        },
+      },
+    },
+    HTMLTextAreaElement: class {},
+    Event: class {},
+    hubFocusedGitRadar: { files: [] },
+    hubFocusedProjectPath: "/repo",
+    activeOpenSplitFileFn: null,
+    activeInspectedConversation: null,
+    draftTextBySessionKey: new Map(),
+    threadInspector: new MiniNode("div"),
+    turnDiffHoverCardEl: new MiniNode("div"),
+    turnDiffHoverHideTimer: 0,
+    activeTurnDiffAnchorEl: null,
+    L: (_zh, en) => en,
+    isOrcaZh: () => false,
+    normalizePosix: (p) => String(p || "").replace(/\\/g, "/"),
+    createSyncedBreathDot: (sz = 0, title = "") => {
+      const d = miniDoc.createElement("span");
+      d.className = "mhh-breath-dot";
+      if (sz > 0) {
+        d.style.width = `${sz}px`;
+        d.style.height = `${sz}px`;
+      }
+      d.style.animationDelay = "-420ms";
+      if (title) d.title = title;
+      return d;
+    },
+    buildClientChecklistGlyphSvg: (st) => `<svg data-st="${st}"></svg>`,
+    buildOemBrandSvg: (h) => `<svg data-h="${h}"></svg>`,
+    formatHarnessDisplayName: (h) => String(h || "Antigravity"),
+    buildQuietCotSparkSvg: () => "<svg data-spark='1'></svg>",
+    buildFileTypeBadgeNode: () => miniDoc.createElement("span"),
+    buildFolderSvg: () => "<svg></svg>",
+    inferClientFileTypeMeta: () => ({ isImage: false }),
+    bindResilientLocalImage: () => {},
+    copyAttachmentItemToClipboard: async () => {},
+    previewAttachedItemInPlace: async () => {},
+    openSmartFileOrArtifactInOrca: async () => {},
+    buildFormattedTurnFragment: (txt) => {
+      const frag = miniDoc.createDocumentFragment();
+      const p = miniDoc.createElement("p");
+      p.textContent = String(txt || "");
+      frag.appendChild(p);
+      return frag;
+    },
+  };
+  const exported = vm.runInNewContext(
+    `${extractedReconcilerBlock}\n;({ populateLiveExecutionHud, createTurnDomElement, syncTurnDomElement });`,
+    sandbox
+  );
+
+  const streamEl = new MiniNode("div");
+  streamEl.isRootStream = true;
+  const hudEl = new MiniNode("div");
+  streamEl.appendChild(hudEl);
+
+  // Frame 1: Live assistant turn with initial reasoning + initial intermediate reply + Copy action bar
+  const act = { harness: "antigravity", projectPath: "/repo", files: [] };
+  const liveTurn = {
+    role: "assistant",
+    harness: "antigravity",
+    modelLabel: "Gemini Carbon",
+    thoughts: ["Telemetry audit step 1."],
+    tools: [{ name: "edit_file", filePath: "/repo/app.js", isEdit: true, added: 4, deleted: 1 }],
+    checklist: [{ status: "in_progress", title: "Patch reconciler" }],
+    body: "Initial streaming paragraph.",
+    isThinkingOnly: false,
+    timestamp: "2026-12-23T08:00:00.000Z",
+  };
+  const turnEl = exported.createTurnDomElement(liveTurn, act, "", {
+    isLatestTurn: true,
+    isLiveRunning: true,
+    forceExpanded: true,
+    turnIndex: 1,
+  });
+  streamEl.insertBefore(turnEl, hudEl);
+
+  const initialBreathDot = turnEl.querySelector(".mhh-breath-dot");
+  const initialDiffPill = turnEl.querySelector(".mhh-ti-cot-diff-pill");
+  const initialActionsBar = turnEl.querySelector(":scope > .mhh-ti-turn-actions");
+  const initialCopyBtn = turnEl.querySelector('[data-turn-action="copy"]');
+  assert.ok(initialBreathDot, "Live turn must mount .mhh-breath-dot");
+  assert.ok(initialDiffPill, "Live turn with edited files must mount .mhh-ti-cot-diff-pill");
+  assert.ok(initialActionsBar && initialCopyBtn, "Live turn with prose body must mount .mhh-ti-turn-actions Copy button");
+
+  // Frame 2 & Frame 3: Stream more thoughts, another tool edit, and updated body tokens (simulating 650ms poll + 1000ms tail)
+  liveTurn.thoughts.push("Evaluating GPU compositor subpixel AA isolation.");
+  liveTurn.tools.push({ name: "edit_file", filePath: "/repo/app.js", isEdit: true, added: 8, deleted: 2 });
+  liveTurn.body = "Initial streaming paragraph.\nUpdated final streaming sentence.";
+  const afterFrame2 = exported.syncTurnDomElement(turnEl, liveTurn, act, "", {
+    isLatestTurn: true,
+    isLiveRunning: true,
+    forceExpanded: true,
+    turnIndex: 1,
+    streamEl,
+  });
+  const afterFrame3Unchanged = exported.syncTurnDomElement(turnEl, liveTurn, act, "", {
+    isLatestTurn: true,
+    isLiveRunning: true,
+    forceExpanded: true,
+    turnIndex: 1,
+    streamEl,
+  });
+
+  assert.equal(afterFrame2, turnEl, "Turn root DOM element must NEVER be replaced during streaming");
+  assert.equal(afterFrame3Unchanged, turnEl);
+  assert.equal(
+    turnEl.querySelector(".mhh-breath-dot"),
+    initialBreathDot,
+    ".mhh-breath-dot DOM node must remain 100% mounted without phase reset across streaming ticks"
+  );
+  assert.equal(
+    turnEl.querySelector(".mhh-ti-cot-diff-pill"),
+    initialDiffPill,
+    ".mhh-ti-cot-diff-pill DOM node must remain mounted in place while line counts update"
+  );
+  assert.equal(
+    turnEl.querySelector(":scope > .mhh-ti-turn-actions"),
+    initialActionsBar,
+    ".mhh-ti-turn-actions bar must NEVER unmount or re-trigger hover opacity transition while streaming"
+  );
+  assert.equal(
+    turnEl.querySelector('[data-turn-action="copy"]'),
+    initialCopyBtn,
+    "Copy button DOM reference must remain strictly identical across all streaming ticks"
+  );
+
+  // Clicking the persistent Copy button must copy the LATEST streamed body text, not stale Frame-1 closure text!
+  initialCopyBtn.click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(copiedClipboardPayload, "Initial streaming paragraph.\nUpdated final streaming sentence.");
+
+  // Live Execution HUD must also preserve its `.mhh-breath-dot` node across live telemetry updates
+  exported.populateLiveExecutionHud(hudEl, {
+    activityState: "running",
+    modelLabel: "Gemini Carbon",
+    checklist: [
+      { status: "done", title: "Step 1" },
+      { status: "in_progress", title: "Step 2" },
+    ],
+  });
+  const hudDot1 = hudEl.querySelector(".mhh-breath-dot");
+  assert.ok(hudDot1);
+  exported.populateLiveExecutionHud(hudEl, {
+    activityState: "running",
+    modelLabel: "Gemini Carbon",
+    checklist: [
+      { status: "done", title: "Step 1" },
+      { status: "done", title: "Step 2" },
+      { status: "in_progress", title: "Step 3" },
+    ],
+  });
+  assert.equal(
+    hudEl.querySelector(".mhh-breath-dot"),
+    hudDot1,
+    "populateLiveExecutionHud must update checklist steps in place without recreating its breathing dot"
+  );
+
+  // 5) Standalone Turn Worker CJS Bundle must invoke runDetachedTurnWorkerFromJobFile AT MOST ONCE (no duplicate footer call)
+  const { buildStandaloneTurnWorkerCjsBundle } = require(builderPath);
+  if (typeof buildStandaloneTurnWorkerCjsBundle === "function") {
+    const workerBundle = buildStandaloneTurnWorkerCjsBundle();
+    const invokeMatches = workerBundle.match(/runDetachedTurnWorkerFromJobFile\(/g) || [];
+    // Inside bundled source: 1 function definition + 1 `if (require.main === module ...)` entry + 1 `module.exports` key (0 outer duplicate calls)
+    assert.equal(
+      workerBundle.includes("__turnWorker.runDetachedTurnWorkerFromJobFile("),
+      false,
+      "Standalone detachedTurnWorker.cjs bundle must never double-invoke runDetachedTurnWorkerFromJobFile in outer footer"
+    );
+    assert.ok(invokeMatches.length <= 2);
+  } else {
+    const builderSrc = fs.readFileSync(builderPath, "utf8");
+    assert.doesNotMatch(builderSrc, /__turnWorker\.runDetachedTurnWorkerFromJobFile\(/);
   }
 });

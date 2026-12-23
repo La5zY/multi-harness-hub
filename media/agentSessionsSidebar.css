@@ -1399,7 +1399,8 @@ body.vscode-high-contrast-light .memory-prism-3d {
   50% { transform: scale(1.26); opacity: 1; }
 }
 
-/* 只在任务运行时显示呼吸灯。 */
+/* [ZH] 仅在任务运行时显示呼吸灯；提升至独立 GPU 合成层并仅动画化 opacity + translate3d/scale，消除每帧 box-shadow 光栅重绘与邻近文字次像素抗锯齿抖动
+   [EN] Running-only breathing dot isolated on its own GPU compositor layer (zero per-frame box-shadow repaint, zero sibling subpixel-AA flicker) */
 .status-dot {
   width: 6px;
   height: 6px;
@@ -1414,6 +1415,12 @@ body.vscode-high-contrast-light .memory-prism-3d {
 :is(.status-dot, .proj-dirty-dot).running {
   background: var(--hub-dot-bg);
   box-shadow: var(--hub-dot-glow-strong);
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  contain: layout style;
+  isolation: isolate;
+  transform: translate3d(0, 0, 0);
   animation: hub-breathe 2.1s ease-in-out infinite;
 }
 
@@ -1430,13 +1437,11 @@ body.vscode-reduce-motion :is(.status-dot, .proj-dirty-dot).running {
 @keyframes hub-breathe {
   0%, 100% {
     opacity: 0.96;
-    transform: scale(1);
-    box-shadow: var(--hub-dot-glow-strong);
+    transform: translate3d(0, 0, 0) scale(1);
   }
   50% {
-    opacity: 0.3;
-    transform: scale(0.84);
-    box-shadow: var(--hub-dot-glow-soft);
+    opacity: 0.32;
+    transform: translate3d(0, 0, 0) scale(0.84);
   }
 }
 

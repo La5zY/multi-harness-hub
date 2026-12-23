@@ -514,13 +514,21 @@
       background-image: none !important;
       box-shadow: none !important;
     }
-    [data-worktree-card-status-slot] .rounded-full,
-    [data-worktree-sidebar] .rounded-full[class*="bg-emerald"],
-    [data-worktree-sidebar] .rounded-full[class*="bg-green"],
-    [data-worktree-card-surface="true"] .rounded-full[class*="bg-emerald"],
-    [data-worktree-card-surface="true"] .rounded-full[class*="bg-green"] {
+    /* [ZH] 仅匹配纯圆点指示器（:empty:not(button):not(a)），并提升至独立 GPU 合成层避免误中文字徽章或引发邻近瓦片重绘
+       [EN] Strictly target empty status dots only and isolate on a dedicated GPU layer */
+    [data-worktree-card-status-slot] .rounded-full:empty:not(button):not(a),
+    [data-worktree-sidebar] .rounded-full:empty:not(button):not(a)[class*="bg-emerald"],
+    [data-worktree-sidebar] .rounded-full:empty:not(button):not(a)[class*="bg-green"],
+    [data-worktree-card-surface="true"] .rounded-full:empty:not(button):not(a)[class*="bg-emerald"],
+    [data-worktree-card-surface="true"] .rounded-full:empty:not(button):not(a)[class*="bg-green"] {
       background: var(--mhh-dot-bg) !important;
       box-shadow: var(--mhh-dot-glow-strong) !important;
+      will-change: transform, opacity;
+      backface-visibility: hidden;
+      -webkit-backface-visibility: hidden;
+      contain: layout style;
+      isolation: isolate;
+      transform: translate3d(0, 0, 0);
       animation: mhhHubBreathe 2.1s ease-in-out infinite !important;
     }
     .mhh-wb-hub-sessions {
@@ -2498,6 +2506,12 @@
       border-radius: 50%;
       background: #38bdf8;
       box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
+      will-change: transform, opacity;
+      backface-visibility: hidden;
+      -webkit-backface-visibility: hidden;
+      contain: layout style;
+      isolation: isolate;
+      transform: translate3d(0, 0, 0);
       animation: mhhHubBreathe 1.5s ease-in-out infinite;
       flex-shrink: 0;
     }
@@ -3822,6 +3836,8 @@
       cursor: pointer;
       font-variant-numeric: tabular-nums;
     }
+    /* [ZH] 呼吸灯独立 GPU 合成层隔离：静态光栅化一次 box-shadow，关键帧仅驱动合成器线程 opacity + translate3d/scale，彻底根除同卡片文字（如 Copy）在 Retina 屏上的次像素抗锯齿闪烁
+       [EN] Dedicated GPU compositor layer for breathing dots: static box-shadow texture + pure compositor opacity/translate3d keyframes (0 main-thread repaints/sec, 0 sibling subpixel-AA bleed) */
     .mhh-breath-dot {
       width: 6px;
       height: 6px;
@@ -3829,18 +3845,22 @@
       flex-shrink: 0;
       background: var(--mhh-dot-bg);
       box-shadow: var(--mhh-dot-glow-strong);
+      will-change: transform, opacity;
+      backface-visibility: hidden;
+      -webkit-backface-visibility: hidden;
+      contain: layout style;
+      isolation: isolate;
+      transform: translate3d(0, 0, 0);
       animation: mhhHubBreathe 2.1s ease-in-out infinite;
     }
     @keyframes mhhHubBreathe {
       0%, 100% {
         opacity: 0.96;
-        transform: scale(1);
-        box-shadow: var(--mhh-dot-glow-strong);
+        transform: translate3d(0, 0, 0) scale(1);
       }
       50% {
-        opacity: 0.3;
-        transform: scale(0.84);
-        box-shadow: var(--mhh-dot-glow-soft);
+        opacity: 0.32;
+        transform: translate3d(0, 0, 0) scale(0.84);
       }
     }
 
@@ -4530,12 +4550,10 @@
       align-items: center;
       gap: 5px;
       opacity: 0;
-      transform: translateY(-2px);
-      transition: opacity 130ms ease, transform 130ms ease;
+      transition: opacity 120ms ease;
     }
     .mhh-md-figure:hover .mhh-md-figure-bar {
       opacity: 1;
-      transform: translateY(0);
     }
     .mhh-md-fig-btn {
       height: 24px;
@@ -5014,7 +5032,9 @@
       background: var(--mhh-accent-soft);
     }
 
-    /* Hover Copy & Reuse Message Action Bar Under User & Assistant Turns (Screenshot 2) */
+    /* Hover Copy & Reuse Message Action Bar Under User & Assistant Turns (Screenshot 2)
+       [ZH] 仅对 opacity 做轻量过渡，不叠加 transform 层级，杜绝 Chromium 悬停态透明合成层合并导致的 Copy 字样次像素锯齿切换
+       [EN] Pure opacity hover transition without transform stacking context to preserve crisp native LCD subpixel text AA */
     .mhh-ti-turn-actions {
       display: inline-flex;
       align-items: center;
@@ -5023,8 +5043,7 @@
       margin-top: -1px;
       opacity: 0;
       pointer-events: none;
-      transform: translateY(-1px);
-      transition: opacity 130ms ease, transform 130ms ease;
+      transition: opacity 120ms ease;
     }
     .mhh-ti-turn.is-user .mhh-ti-turn-actions {
       justify-content: flex-end;
@@ -5039,7 +5058,6 @@
     .mhh-ti-turn-actions.is-copied {
       opacity: 1;
       pointer-events: auto;
-      transform: translateY(0);
     }
     .mhh-ti-msg-act-btn {
       display: inline-flex;
@@ -7859,6 +7877,34 @@
   unifiedTree.setAttribute("aria-label", "Multi-Harness Unified Projects & Conversations");
   let sidebarPointerPressedUntil = 0;
   let deferredSidebarRenderWhilePressed = false;
+  let isPointerOverUnifiedTree = false;
+  let deferredSidebarRenderWhileHovered = false;
+  let lastUnifiedTreeVisualSig = "";
+
+  // [ZH] 全局统一 2100ms 墙钟同相呼吸灯工厂（与 VS Code 1:1 对齐）：新建或补挂的呼吸灯锁定同一时间相位，消除异步挂载造成的呼吸不同步
+  // [EN] Global 2100ms wall-clock phase-synced breathing dot factory (1:1 with VS Code) so every indicator breathes in phase
+  function createSyncedBreathDot(sizePx = 0, titleText = "") {
+    const dot = document.createElement("span");
+    dot.className = "mhh-breath-dot";
+    if (sizePx > 0) {
+      dot.style.width = `${sizePx}px`;
+      dot.style.height = `${sizePx}px`;
+    }
+    dot.style.animationDelay = `-${Date.now() % 2100}ms`;
+    if (titleText) dot.title = titleText;
+    return dot;
+  }
+
+  unifiedTree.addEventListener("pointerenter", () => {
+    isPointerOverUnifiedTree = true;
+  });
+  unifiedTree.addEventListener("pointerleave", () => {
+    isPointerOverUnifiedTree = false;
+    if (deferredSidebarRenderWhileHovered && !sidebarPointerPressedUntil && !disposed) {
+      deferredSidebarRenderWhileHovered = false;
+      renderUnifiedSidebarTree({ force: true });
+    }
+  });
   unifiedTree.addEventListener(
     "pointerdown",
     (ev) => {
@@ -7894,7 +7940,7 @@
     if (deferredSidebarRenderWhilePressed) {
       deferredSidebarRenderWhilePressed = false;
       window.setTimeout(() => {
-        if (!disposed) renderUnifiedSidebarTree();
+        if (!disposed) renderUnifiedSidebarTree({ force: true });
       }, 0);
     }
   }
@@ -11996,10 +12042,7 @@
     }
 
     if (isWorking) {
-      const dot = document.createElement("span");
-      dot.className = "mhh-breath-dot";
-      dot.title = L("\u5bf9\u8bdd\u6b63\u5728\u8fd0\u884c\u4e2d", "Session running");
-      row.appendChild(dot);
+      row.appendChild(createSyncedBreathDot(0, L("\u5bf9\u8bdd\u6b63\u5728\u8fd0\u884c\u4e2d", "Session running")));
     }
 
     // [ZH] 去除左栏会话行内的 [记忆 · 4] 与不可折叠文件列表，悬停/选中时仅保留极简文件夹跳转图标，点击直达右侧统一「资源管理器」折叠树
@@ -12186,10 +12229,7 @@
       agentBtn.className = "mhh-sws-agent";
       const statusText =
         s.phaseSummary || L("\u667a\u80fd\u4f53\u6267\u884c\u4e2d · \u67e5\u770b\u5b9e\u65f6\u8fdb\u5ea6", "Agent working · Live detail ↗");
-      const miniDot = document.createElement("span");
-      miniDot.className = "mhh-breath-dot";
-      miniDot.style.width = "5px";
-      miniDot.style.height = "5px";
+      const miniDot = createSyncedBreathDot(5);
       agentBtn.appendChild(miniDot);
       const stLbl = document.createElement("span");
       stLbl.style.overflow = "hidden";
@@ -12308,10 +12348,12 @@
       activeInspectorStreamsBySessionKey.has(`${s.harness}:${s.id}`)
     );
     if (proj.activityState === "running" || hasStreamingChild) {
-      const dot = document.createElement("span");
-      dot.className = "mhh-breath-dot";
-      dot.title = L("\u9879\u76ee\u6709\u6b63\u5728\u8fd0\u884c\u7684\u667a\u80fd\u4f53\u4efb\u52a1", "Active agent task running in project");
-      badges.appendChild(dot);
+      badges.appendChild(
+        createSyncedBreathDot(
+          0,
+          L("\u9879\u76ee\u6709\u6b63\u5728\u8fd0\u884c\u7684\u667a\u80fd\u4f53\u4efb\u52a1", "Active agent task running in project")
+        )
+      );
     }
 
     if (proj.dirtyCount > 0) {
@@ -12609,11 +12651,129 @@
     return branchWrap;
   }
 
+  // [ZH] 计算左栏共生树全量视觉签名，以及在用户鼠标悬停左栏期间零卸载原地刷新运行呼吸灯/时间的轻量补丁器
+  // [EN] Compute deterministic visual signature for Left-Sidebar tree & patch running indicators in-place while pointer hovers the sidebar
+  function computeUnifiedTreeVisualSig() {
+    const lang = isOrcaZh() ? "zh" : "en";
+    const activeStreamsSig = [...activeInspectorStreamsBySessionKey.entries()]
+      .filter(([, rec]) => rec && !rec.finished)
+      .map(([k]) => k)
+      .sort()
+      .join(",");
+    const fmtSess = (s) => {
+      if (!s) return "";
+      const sk = `${s.harness}:${s.id}`;
+      const qCnt = Array.isArray(hubPromptQueuesBySessionKey[sk])
+        ? hubPromptQueuesBySessionKey[sk].length
+        : Number(s.queuedPromptCount) || 0;
+      const fCnt = Math.max(Number(s.totalFileCount) || 0, Array.isArray(s.files) ? s.files.length : 0);
+      return `${sk}:${s.title || ""}:${s.activityState || ""}:${s.livePaneState || ""}:${s.allStepsCompleted ? 1 : 0}:${s.phaseSummary || ""}:${s.pinned ? 1 : 0}:${qCnt}:${fCnt}:${formatOrcaRelativeAge(s.updatedAt)}`;
+    };
+    const projSig = hubProjectsMeta
+      .map((p) => {
+        const lowP = p.path ? normalizePosix(p.path).toLowerCase() : "";
+        const nat = lowP ? orcaNativeMetaByPath.get(lowP) : null;
+        const rm = findOrcaRepoMetaForPath(p.path || "", p.name || "", p.orcaRepoId || "");
+        const wts = (p.worktrees || []).map((w) => `${w?.path || ""}:${w?.branch || ""}`).join(",");
+        const sess = (p.sessions || []).map(fmtSess).join(";");
+        return `${p.id}:${p.name || ""}:${p.path || ""}:${p.parentProjectId || ""}:${p.orcaRepoId || ""}:${p.branch || ""}:${p.dirtyCount || 0}:${p.activityState || ""}:${(p.harnesses || []).join("+")}:${nat?.displayName || ""}:${nat?.isUnread ? 1 : 0}:${rm?.displayName || ""}:${rm?.hiddenFromSidebar ? 1 : 0}:${rm?.orderIdx ?? 999}:${rm?.badgeColor || ""}:${JSON.stringify(rm?.repoIcon || null)}:${wts}:[${sess}]`;
+      })
+      .join("||");
+    const standSig = hubStandaloneSessions.map(fmtSess).join(";");
+    const wsSig = hubOrcaWorkspaces
+      .map((w) => `${w?.workspaceId || ""}:${w?.repoId || ""}:${w?.path || ""}:${w?.displayName || w?.name || ""}:${w?.branch || ""}`)
+      .join("|");
+    return [
+      lang,
+      convFilterHarness,
+      standaloneCollapsed ? 1 : 0,
+      `${activeNav.kind}:${activeNav.key}`,
+      explorerSessionTarget?.sessKey || "",
+      [...collapsedProjectIds].sort().join(","),
+      [...expandedProjectSessionLists].sort().join(","),
+      [...expandedSessionFileKeys].sort().join(","),
+      [...expandedDirPaths].sort().join(","),
+      activeStreamsSig,
+      projSig,
+      standSig,
+      wsSig,
+    ].join("##");
+  }
+
+  function patchHoveredUnifiedSidebarIndicatorsInPlace() {
+    if (!unifiedTree.childElementCount) return;
+    const sessByKey = new Map();
+    for (const p of hubProjectsMeta) {
+      for (const s of p.sessions || []) sessByKey.set(`${s.harness}:${s.id}`, s);
+      const pRow = unifiedTree.querySelector(`.mhh-ut-proj-row[data-project-id="${CSS.escape(String(p.id))}"]`);
+      const badges = pRow?.querySelector(".mhh-repo-hub-badges");
+      if (badges) {
+        const hasStream = (p.sessions || []).some((s) => {
+          const rec = activeInspectorStreamsBySessionKey.get(`${s.harness}:${s.id}`);
+          return Boolean(rec && !rec.finished);
+        });
+        const wantDot = p.activityState === "running" || hasStream;
+        const curDot = badges.querySelector(":scope > .mhh-breath-dot");
+        if (wantDot && !curDot) {
+          badges.insertBefore(
+            createSyncedBreathDot(
+              0,
+              L("\u9879\u76ee\u6709\u6b63\u5728\u8fd0\u884c\u7684\u667a\u80fd\u4f53\u4efb\u52a1", "Active agent task running in project")
+            ),
+            badges.querySelector(".mhh-git-delta, .mhh-ut-more-btn") || null
+          );
+        } else if (!wantDot && curDot) {
+          curDot.remove();
+        }
+      }
+    }
+    for (const s of hubStandaloneSessions) {
+      const k = `${s.harness}:${s.id}`;
+      if (!sessByKey.has(k)) sessByKey.set(k, s);
+    }
+    for (const row of unifiedTree.querySelectorAll(".mhh-ut-conv-row[data-session-key]")) {
+      const sk = row.dataset.sessionKey || "";
+      const s = sessByKey.get(sk);
+      if (!s) continue;
+      const m = /^(\d+)\/(\d+)(?:\s*(?:·|\u00b7)\s*(.*))?$/.exec(String(s.phaseSummary || "").trim());
+      const allDone =
+        Boolean(s.allStepsCompleted) ||
+        Boolean(m && Number(m[2]) > 0 && Number(m[1]) >= Number(m[2]) && !String(m[3] || "").trim());
+      const streamRec = activeInspectorStreamsBySessionKey.get(sk);
+      const wantWorking =
+        Boolean(streamRec && !streamRec.finished) ||
+        s.livePaneState === "working" ||
+        (s.activityState === "running" && !allDone);
+      const curDot = row.querySelector(":scope > .mhh-breath-dot");
+      if (wantWorking && !curDot) {
+        const anchor = row.querySelector(":scope > .mhh-ut-files-toggle, :scope > .mhh-ut-age");
+        row.insertBefore(
+          createSyncedBreathDot(0, L("\u5bf9\u8bdd\u6b63\u5728\u8fd0\u884c\u4e2d", "Session running")),
+          anchor || null
+        );
+      } else if (!wantWorking && curDot) {
+        curDot.remove();
+      }
+      const ageEl = row.querySelector(":scope > .mhh-ut-age");
+      const nextAge = formatOrcaRelativeAge(s.updatedAt);
+      if (ageEl && nextAge && ageEl.textContent !== nextAge) {
+        ageEl.textContent = nextAge;
+      }
+    }
+  }
+
   // [ZH] 在原生左栏 `[data-sidebar-projects-list]` 渲染共生树：不加冗余顶部筛选栏，按仓库家族（`[🏁] multi-harness-hub` -> `⑂ Code Harness` + `⑂ feat/per-workspace-env`）自然分组
   // [EN] Render Symbiotic Left-Sidebar Tree in `[data-sidebar-projects-list]` grouped by Orca Repo Family without foreign top filter bars
-  function renderUnifiedSidebarTree() {
+  function renderUnifiedSidebarTree(opts = {}) {
     if (disposed) return;
     ensureInitialActiveNav();
+    const nextVisualSig = computeUnifiedTreeVisualSig();
+    if (!opts?.force && unifiedTree.childElementCount > 0 && nextVisualSig === lastUnifiedTreeVisualSig) {
+      ensurePixelPrismLoop();
+      return;
+    }
+    lastUnifiedTreeVisualSig = nextVisualSig;
+    deferredSidebarRenderWhileHovered = false;
     unifiedTree.replaceChildren();
 
     const projectOwnedKeys = new Set();
@@ -17683,8 +17843,9 @@
     };
   }
 
+  // [ZH] 签名门控原地实时执行 HUD：仅在焦点/清单签名变化时原地更新文本与步骤，绝不反复卸载 `.mhh-breath-dot` 重置呼吸灯相位
+  // [EN] Signature-gated in-place Live Execution HUD: updates label/meta/checklist in place without unmounting `.mhh-breath-dot`
   function populateLiveExecutionHud(hudEl, live) {
-    hudEl.replaceChildren();
     const checklist = Array.isArray(live?.checklist) ? live.checklist : [];
     const doneSteps = checklist.filter((c) => c.status === "done" || c.status === "skipped").length;
     const hasInProgressStep = checklist.some((c) => c.status === "in_progress");
@@ -17692,33 +17853,28 @@
       Array.isArray(live?.subagents) && live.subagents.some((a) => a.status === "running");
     const allChecklistDone =
       checklist.length > 0 && doneSteps >= checklist.length && !hasInProgressStep && !hasRunningSub;
-    const isLive =
+    const isLive = Boolean(
       live &&
-      !allChecklistDone &&
-      (live.activityState === "running" || hasRunningSub);
+        !allChecklistDone &&
+        (live.activityState === "running" || hasRunningSub)
+    );
     if (!isLive) {
-      hudEl.hidden = true;
+      if (!hudEl.hidden || hudEl.dataset.hudSig !== "idle") {
+        hudEl.hidden = true;
+        hudEl.dataset.hudSig = "idle";
+        delete hudEl.dataset.stepsSig;
+        hudEl.replaceChildren();
+      }
       return;
     }
-    hudEl.hidden = false;
-    const top = document.createElement("div");
-    top.className = "mhh-ti-live-top";
-
-    const pill = document.createElement("span");
-    pill.className = "mhh-ti-live-pill";
-    const dot = document.createElement("span");
-    dot.className = "mhh-breath-dot";
-    dot.style.width = "5px";
-    dot.style.height = "5px";
-    const pillTxt = document.createElement("span");
-    const rawFocus = typeof live?.focus === "string" ? live.focus.replace(/[`*_~]+/g, "").replace(/\s+/g, " ").trim() : "";
-    pillTxt.textContent =
+    const rawFocus =
+      typeof live?.focus === "string"
+        ? live.focus.replace(/[`*_~]+/g, "").replace(/\s+/g, " ").trim()
+        : "";
+    const pillLabel =
       checklist.length === 0 && rawFocus && rawFocus.length <= 72
         ? rawFocus
         : L("\u6b63\u5728\u6267\u884c", "Working");
-    pill.append(dot, pillTxt);
-    top.appendChild(pill);
-
     const metaBits = [
       checklist.length ? `${doneSteps}/${checklist.length}` : "",
       live.modelLabel || "",
@@ -17726,17 +17882,60 @@
       live.ctxPct > 0 ? `${live.ctxPct}% ctx` : "",
       live.tokPerSec > 0 ? `${live.tokPerSec} tok/s` : "",
     ].filter(Boolean);
-    if (metaBits.length > 0) {
-      const meta = document.createElement("span");
-      meta.className = "mhh-ti-live-meta";
-      meta.textContent = metaBits.join(" \u00b7 ");
-      top.appendChild(meta);
+    const metaText = metaBits.join(" \u00b7 ");
+    const stepsSig = checklist
+      .map((c) => `${c?.status || ""}:${c?.title || c?.label || c?.text || ""}`)
+      .join("|");
+    const hudSig = `live::${pillLabel}::${metaText}::${stepsSig}`;
+    if (!hudEl.hidden && hudEl.dataset.hudSig === hudSig) {
+      return;
     }
-    hudEl.appendChild(top);
+    hudEl.hidden = false;
+    hudEl.dataset.hudSig = hudSig;
 
-    if (checklist.length > 0) {
-      const stepsBox = document.createElement("div");
-      stepsBox.className = "mhh-ti-live-steps";
+    let top = hudEl.querySelector(":scope > .mhh-ti-live-top");
+    if (!top) {
+      top = document.createElement("div");
+      top.className = "mhh-ti-live-top";
+      const pill = document.createElement("span");
+      pill.className = "mhh-ti-live-pill";
+      const dot = createSyncedBreathDot(5);
+      const pillTxt = document.createElement("span");
+      pillTxt.className = "mhh-ti-live-pill-txt";
+      pillTxt.textContent = pillLabel;
+      pill.append(dot, pillTxt);
+      top.appendChild(pill);
+      hudEl.prepend(top);
+    } else {
+      const pillTxt = top.querySelector(".mhh-ti-live-pill-txt");
+      if (pillTxt && pillTxt.textContent !== pillLabel) pillTxt.textContent = pillLabel;
+    }
+
+    let meta = top.querySelector(":scope > .mhh-ti-live-meta");
+    if (metaText) {
+      if (!meta) {
+        meta = document.createElement("span");
+        meta.className = "mhh-ti-live-meta";
+        top.appendChild(meta);
+      }
+      if (meta.textContent !== metaText) meta.textContent = metaText;
+    } else if (meta) {
+      meta.remove();
+    }
+
+    let stepsBox = hudEl.querySelector(":scope > .mhh-ti-live-steps");
+    if (checklist.length === 0) {
+      stepsBox?.remove();
+      delete hudEl.dataset.stepsSig;
+    } else if (!stepsBox || hudEl.dataset.stepsSig !== stepsSig) {
+      hudEl.dataset.stepsSig = stepsSig;
+      if (!stepsBox) {
+        stepsBox = document.createElement("div");
+        stepsBox.className = "mhh-ti-live-steps";
+        hudEl.appendChild(stepsBox);
+      } else {
+        stepsBox.replaceChildren();
+      }
       for (const item of checklist) {
         const row = document.createElement("div");
         const st =
@@ -17758,7 +17957,6 @@
         row.append(mark, lbl);
         stepsBox.appendChild(row);
       }
-      hudEl.appendChild(stepsBox);
     }
   }
 
@@ -17864,66 +18062,6 @@
       },
       { passive: true }
     );
-  }
-
-  function replaceTurnElementPreservingScroll(streamEl, nextEl, curEl, { autoFollowStreamBottom = false, isLiveFrontier = false } = {}) {
-    if (!streamEl) return;
-    const prevStreamScrollTop = streamEl.scrollTop;
-    const turnKey = nextEl?.dataset?.turnKey || curEl?.dataset?.turnKey || "";
-
-    const capturePane = (root, sel, subKey) => {
-      const el = root?.querySelector(sel);
-      if (!el) return cotScrollStateByTurnKey.get(`${turnKey}::${subKey}`) || null;
-      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-      const mem = cotScrollStateByTurnKey.get(`${turnKey}::${subKey}`);
-      return {
-        scrollTop: el.scrollTop,
-        pinnedUp: el.scrollHeight > el.clientHeight + 4 ? dist >= 34 : Boolean(mem?.pinnedUp),
-      };
-    };
-
-    const prevLeft = capturePane(curEl, ".mhh-ti-cot-left-scroll, .mhh-ti-cot-body:not(.is-dual-layout)", "left");
-    const prevRight = capturePane(curEl, ".mhh-ti-cot-right-scroll", "right");
-    const oldTraceDetails = curEl?.querySelector(".mhh-ti-cot-trace-details");
-    const prevTraceToggled = oldTraceDetails?.dataset?.userToggled === "1";
-    const prevTraceOpen = Boolean(oldTraceDetails?.open);
-
-    if (curEl && curEl.parentElement === streamEl) {
-      streamEl.replaceChild(nextEl, curEl);
-    }
-
-    if (prevTraceToggled) {
-      const nextTrace = nextEl?.querySelector(".mhh-ti-cot-trace-details");
-      if (nextTrace) {
-        nextTrace.open = prevTraceOpen;
-        nextTrace.dataset.userToggled = "1";
-      }
-    }
-
-    const restorePane = (sel, prev, subKey) => {
-      const el = nextEl?.querySelector(sel);
-      if (!el) return;
-      if (isLiveFrontier && (!prev || !prev.pinnedUp)) {
-        el.scrollTop = el.scrollHeight;
-      } else if (prev && prev.scrollTop > 0) {
-        el.scrollTop = prev.scrollTop;
-      }
-      if (turnKey) {
-        cotScrollStateByTurnKey.set(`${turnKey}::${subKey}`, {
-          scrollTop: el.scrollTop,
-          pinnedUp: Boolean(prev?.pinnedUp),
-        });
-      }
-    };
-
-    restorePane(".mhh-ti-cot-left-scroll, .mhh-ti-cot-body:not(.is-dual-layout)", prevLeft, "left");
-    restorePane(".mhh-ti-cot-right-scroll", prevRight, "right");
-
-    if (autoFollowStreamBottom) {
-      streamEl.scrollTop = streamEl.scrollHeight;
-    } else {
-      streamEl.scrollTop = prevStreamScrollTop;
-    }
   }
 
   async function writeTextToSystemClipboard(rawText) {
@@ -18082,11 +18220,19 @@
   turnDiffHoverCardEl.addEventListener("mouseenter", clearTurnDiffHoverTimer);
   turnDiffHoverCardEl.addEventListener("mouseleave", () => scheduleHideTurnDiffHoverCard(140));
 
-  function createTurnDomElement(t, act, resolvedWorkspaceId, opts = {}) {
-    const wrap = document.createElement("div");
-    wrap.className = `mhh-ti-turn ${t.role === "user" ? "is-user" : "is-assistant"}`;
+  // [ZH] 零卸载原地轮次卡片对账器（Zero-Unmount In-Place Turn Reconciler）：
+  // 首次挂载与流式增量/轮询尾随共用同一就地协调管线，按子区域签名仅更新发生变化的思维链正文或回复气泡；
+  // 保持外层 `.mhh-ti-turn`、思维链呼吸灯 `.mhh-breath-dot`、文件变更胶囊 `.mhh-ti-cot-diff-pill` 与底部 `.mhh-ti-turn-actions`（Copy / Reuse）100% 常驻不卸载，彻底根除流式思考期间 Copy 按钮随呼吸灯同步闪烁、悬停态丢失与相位重置。
+  // [EN] Zero-Unmount In-Place Turn Reconciler: updates changed sub-regions in place while keeping `.mhh-ti-turn`, `.mhh-breath-dot`, `.mhh-ti-cot-diff-pill`, and `.mhh-ti-turn-actions` (`Copy`) 100% mounted without hover drops or keyframe resets.
+  function syncTurnDomElement(wrap, t, act, resolvedWorkspaceId, opts = {}) {
+    const streamEl = opts.streamEl || wrap.parentElement;
+    const prevStreamScrollTop = streamEl ? streamEl.scrollTop : 0;
+    const isUser = t.role === "user";
+    const wantWrapClass = `mhh-ti-turn ${isUser ? "is-user" : "is-assistant"}`;
+    if (wrap.className !== wantWrapClass) wrap.className = wantWrapClass;
+
     const isLiveFrontier = Boolean(
-      t.role !== "user" && opts.isLatestTurn && (opts.isLiveRunning || t.isThinkingOnly)
+      !isUser && opts.isLatestTurn && (opts.isLiveRunning || t.isThinkingOnly)
     );
     const turnKey = computeTurnIdentityKey(t, opts.turnIndex || 0);
     wrap.dataset.turnSig = computeTurnRenderSignature(t);
@@ -18094,423 +18240,588 @@
     if (t._streamReqId) wrap.dataset.streamReqId = t._streamReqId;
     if (t._streamUserReqId) wrap.dataset.streamUserReqId = t._streamUserReqId;
     wrap.dataset.turnLiveFrontier = isLiveFrontier ? "1" : "0";
+
+    const ctx =
+      wrap.__mhhTurnCtx ||
+      (wrap.__mhhTurnCtx = {
+        editedFiles: [],
+        totalAdded: 0,
+        totalDeleted: 0,
+        openTurnEditedFileDiff: null,
+        triggerFirstTurnFileDiff: null,
+      });
+    ctx.act = act;
+    ctx.resolvedWorkspaceId = resolvedWorkspaceId;
+
+    const insertAfterAnchor = (node, anchor) => {
+      const expectedNext = anchor ? anchor.nextElementSibling : wrap.firstElementChild;
+      if (node.parentElement === wrap && (expectedNext === node || (!anchor && wrap.firstElementChild === node))) {
+        return;
+      }
+      if (anchor && anchor.parentElement === wrap) {
+        anchor.after(node);
+      } else {
+        wrap.prepend(node);
+      }
+    };
+
+    // 1) Assistant Role Header (`.mhh-ti-role`)
     const turnHarness = t.harness || act.harness || "antigravity";
-    if (t.role !== "user") {
-      const roleLbl = document.createElement("div");
-      roleLbl.className = "mhh-ti-role";
-      const brandIc = document.createElement("span");
-      brandIc.style.display = "inline-flex";
-      brandIc.innerHTML = buildOemBrandSvg(turnHarness);
-      roleLbl.appendChild(brandIc);
-      const roleTxt = document.createElement("span");
-      roleTxt.textContent = t.modelLabel
+    let roleLbl = wrap.querySelector(":scope > .mhh-ti-role");
+    if (isUser) {
+      roleLbl?.remove();
+      roleLbl = null;
+    } else {
+      const roleTextStr = t.modelLabel
         ? `${formatHarnessDisplayName(turnHarness)} \u00b7 ${t.modelLabel}`
         : formatHarnessDisplayName(turnHarness);
-      roleLbl.appendChild(roleTxt);
-      wrap.appendChild(roleLbl);
+      const roleSig = `${turnHarness}::${roleTextStr}`;
+      if (!roleLbl) {
+        roleLbl = document.createElement("div");
+        roleLbl.className = "mhh-ti-role";
+        const brandIc = document.createElement("span");
+        brandIc.className = "mhh-ti-role-ic";
+        brandIc.style.display = "inline-flex";
+        const roleTxt = document.createElement("span");
+        roleTxt.className = "mhh-ti-role-txt";
+        roleLbl.append(brandIc, roleTxt);
+        insertAfterAnchor(roleLbl, null);
+      }
+      if (roleLbl.dataset.roleSig !== roleSig) {
+        roleLbl.dataset.roleSig = roleSig;
+        const brandIc = roleLbl.querySelector(".mhh-ti-role-ic");
+        const roleTxt = roleLbl.querySelector(".mhh-ti-role-txt");
+        if (brandIc) brandIc.innerHTML = buildOemBrandSvg(turnHarness);
+        if (roleTxt) roleTxt.textContent = roleTextStr;
+      }
     }
 
-    // [ZH] 会话内思维链与双栏实时工作台（左栏：文字思维链 + 执行计划清单 ⇄ 右栏：实时编辑文件 + 折叠工具轨迹）
-    // [EN] In-session Chain-of-Thought & Dual-Column Live Workbench (Left: Streaming Text Reasoning & Plan <-> Right: Edited Files + Compact Tool Trace)
-    const thoughts = t.role !== "user" && Array.isArray(t.thoughts) ? t.thoughts.filter(Boolean) : [];
-    const tools = t.role !== "user" && Array.isArray(t.tools) ? t.tools.filter(Boolean) : [];
-    const turnChecklist =
-      t.role !== "user"
-        ? Array.isArray(t.checklist) && t.checklist.length > 0
-          ? t.checklist
-          : isLiveFrontier && Array.isArray(act?.liveTelemetry?.checklist)
-            ? act.liveTelemetry.checklist
-            : []
-        : [];
-    const { editedFiles, traceTools, totalAdded, totalDeleted } =
-      t.role !== "user"
-        ? classifyTurnToolsForDualWorkbench(tools)
-        : { editedFiles: [], traceTools: [], totalAdded: 0, totalDeleted: 0 };
+    // 2) In-session Chain-of-Thought & Dual-Column Live Workbench (`.mhh-ti-cot`)
+    const thoughts = !isUser && Array.isArray(t.thoughts) ? t.thoughts.filter(Boolean) : [];
+    const tools = !isUser && Array.isArray(t.tools) ? t.tools.filter(Boolean) : [];
+    const turnChecklist = !isUser
+      ? Array.isArray(t.checklist) && t.checklist.length > 0
+        ? t.checklist
+        : isLiveFrontier && Array.isArray(act?.liveTelemetry?.checklist)
+          ? act.liveTelemetry.checklist
+          : []
+      : [];
+    const { editedFiles, traceTools, totalAdded, totalDeleted } = !isUser
+      ? classifyTurnToolsForDualWorkbench(tools)
+      : { editedFiles: [], traceTools: [], totalAdded: 0, totalDeleted: 0 };
 
     const openTurnEditedFileDiff = (fileItem) => {
       const targetPath = fileItem?.filePath || "";
       if (!targetPath) return;
+      const curAct = ctx.act || act;
+      const curWsId = ctx.resolvedWorkspaceId || resolvedWorkspaceId;
       if (typeof activeOpenSplitFileFn === "function") {
         void activeOpenSplitFileFn({
           filePath: targetPath,
-          repoRoot: act.projectPath || hubFocusedProjectPath || "",
+          repoRoot: curAct.projectPath || hubFocusedProjectPath || "",
           mode: "diff",
           gitStatus: fileItem.gitStatus || "M",
         });
       } else {
         void openSmartFileOrArtifactInOrca({
           filePath: targetPath,
-          repoRoot: act.projectPath || "",
-          workspaceId: resolvedWorkspaceId || act.workspaceId || "",
+          repoRoot: curAct.projectPath || "",
+          workspaceId: curWsId || curAct.workspaceId || "",
           syncExplorer: true,
         });
       }
     };
-
     const triggerFirstTurnFileDiff = () => {
-      const firstWithPath = editedFiles.find((f) => f.filePath) || editedFiles[0];
-      if (firstWithPath) openTurnEditedFileDiff(firstWithPath);
+      const list = ctx.editedFiles || [];
+      const firstWithPath = list.find((f) => f.filePath) || list[0];
+      if (firstWithPath) ctx.openTurnEditedFileDiff?.(firstWithPath);
     };
+    ctx.editedFiles = editedFiles;
+    ctx.totalAdded = totalAdded;
+    ctx.totalDeleted = totalDeleted;
+    ctx.openTurnEditedFileDiff = openTurnEditedFileDiff;
+    ctx.triggerFirstTurnFileDiff = triggerFirstTurnFileDiff;
 
     const historicalChecklist = !isLiveFrontier ? turnChecklist : [];
+    const shouldShowCot = Boolean(
+      !isUser &&
+        (isLiveFrontier ||
+          thoughts.length > 0 ||
+          tools.length > 0 ||
+          editedFiles.length > 0 ||
+          historicalChecklist.length > 0)
+    );
 
-    if (
-      t.role !== "user" &&
-      (isLiveFrontier || thoughts.length > 0 || tools.length > 0 || editedFiles.length > 0 || historicalChecklist.length > 0)
-    ) {
-      const initialExpanded =
-        typeof opts.forceExpanded === "boolean" ? opts.forceExpanded : isLiveFrontier;
+    let cot = wrap.querySelector(":scope > .mhh-ti-cot");
+    if (!shouldShowCot) {
+      cot?.remove();
+      cot = null;
+    } else {
+      let cotHdrRow = cot?.querySelector(":scope > .mhh-ti-cot-hdr-row") || null;
+      let sumBtn = cotHdrRow?.querySelector(":scope > .mhh-ti-cot-summary") || null;
+      let cotBody = cot?.querySelector(":scope > .mhh-ti-cot-body") || null;
+      const wasExistingCot = Boolean(cot && sumBtn && cotBody);
+      const userToggledCot = cot?.dataset.userToggled === "1";
+      const targetExpanded =
+        wasExistingCot && userToggledCot
+          ? !cotBody.hidden
+          : typeof opts.forceExpanded === "boolean"
+            ? opts.forceExpanded
+            : isLiveFrontier;
 
-      const cot = document.createElement("div");
-      cot.className = `mhh-ti-cot${isLiveFrontier ? " is-live" : ""}${initialExpanded ? " is-expanded" : ""}`;
+      if (!wasExistingCot) {
+        cot?.remove();
+        cot = document.createElement("div");
+        cot.className = "mhh-ti-cot";
+        cotHdrRow = document.createElement("div");
+        cotHdrRow.className = "mhh-ti-cot-hdr-row";
+        sumBtn = document.createElement("button");
+        sumBtn.type = "button";
+        sumBtn.className = "mhh-ti-cot-summary";
+        const leadSlot = document.createElement("span");
+        leadSlot.dataset.cotLeadSlot = "1";
+        leadSlot.style.display = "inline-flex";
+        leadSlot.style.alignItems = "center";
+        const sumLbl = document.createElement("span");
+        sumLbl.className = "mhh-ti-cot-sum-lbl";
+        const chev = document.createElement("span");
+        chev.className = "mhh-ti-cot-chev";
+        chev.textContent = "\u25b8";
+        sumBtn.append(leadSlot, sumLbl, chev);
+        cotHdrRow.appendChild(sumBtn);
+        cotBody = document.createElement("div");
+        cotBody.className = "mhh-ti-cot-body";
+        sumBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const nextOpen = cotBody.hidden;
+          if (nextOpen) hideTurnDiffHoverCard();
+          cotBody.hidden = !nextOpen;
+          cot.classList.toggle("is-expanded", nextOpen);
+          cot.dataset.userToggled = "1";
+          sumBtn.setAttribute("aria-expanded", String(nextOpen));
+        });
+        cot.append(cotHdrRow, cotBody);
+      }
+      insertAfterAnchor(cot, roleLbl);
 
-      const cotHdrRow = document.createElement("div");
-      cotHdrRow.className = "mhh-ti-cot-hdr-row";
+      cot.classList.toggle("is-live", isLiveFrontier);
+      cot.classList.toggle("is-expanded", targetExpanded);
+      cotBody.hidden = !targetExpanded;
+      sumBtn.setAttribute("aria-expanded", String(targetExpanded));
 
-      const sumBtn = document.createElement("button");
-      sumBtn.type = "button";
-      sumBtn.className = "mhh-ti-cot-summary";
-      sumBtn.setAttribute("aria-expanded", String(initialExpanded));
-
-      if (isLiveFrontier) {
-        const dot = document.createElement("span");
-        dot.className = "mhh-breath-dot";
-        dot.style.width = "5.5px";
-        dot.style.height = "5.5px";
-        sumBtn.appendChild(dot);
-      } else {
-        const spk = document.createElement("span");
-        spk.style.display = "inline-flex";
-        spk.innerHTML = buildQuietCotSparkSvg();
-        sumBtn.appendChild(spk);
+      // Keep `.mhh-breath-dot` 100% mounted across every streaming tick while `isLiveFrontier` remains true
+      const leadSlot = sumBtn.querySelector('[data-cot-lead-slot="1"]');
+      const wantLeadKind = isLiveFrontier ? "dot" : "spark";
+      if (leadSlot && leadSlot.dataset.leadKind !== wantLeadKind) {
+        leadSlot.dataset.leadKind = wantLeadKind;
+        leadSlot.replaceChildren();
+        if (isLiveFrontier) {
+          leadSlot.appendChild(createSyncedBreathDot(5.5));
+        } else {
+          leadSlot.innerHTML = buildQuietCotSparkSvg();
+        }
       }
 
       const countBits = [
         thoughts.length ? `${thoughts.length} ${L("\u6bb5\u63a8\u7406", "thoughts")}` : "",
         traceTools.length ? `${traceTools.length} ${L("\u6b21\u5de5\u5177", "tools")}` : "",
       ].filter(Boolean);
-      const sumLbl = document.createElement("span");
       const baseTitle = isLiveFrontier
         ? L("\u6b63\u5728\u601d\u8003\u2026", "Thinking\u2026")
         : L("\u601d\u8003\u8fc7\u7a0b", "Thought process");
-      sumLbl.textContent = countBits.length ? `${baseTitle} \u00b7 ${countBits.join(" \u00b7 ")}` : baseTitle;
-      const chev = document.createElement("span");
-      chev.className = "mhh-ti-cot-chev";
-      chev.textContent = "\u25b8";
-      sumBtn.append(sumLbl, chev);
-      cotHdrRow.appendChild(sumBtn);
-
-      if (editedFiles.length > 0) {
-        const diffPill = document.createElement("button");
-        diffPill.type = "button";
-        diffPill.className = "mhh-ti-cot-diff-pill";
-        diffPill.dataset.turnDiffPill = "1";
-        const pillName = document.createElement("span");
-        pillName.textContent =
-          editedFiles.length === 1
-            ? editedFiles[0].name
-            : L(`${editedFiles.length} \u4e2a\u6587\u4ef6`, `${editedFiles.length} files`);
-        diffPill.appendChild(pillName);
-        if (totalAdded > 0) {
-          const a = document.createElement("span");
-          a.className = "mhh-ti-cot-add";
-          a.textContent = `+${totalAdded}`;
-          diffPill.appendChild(a);
-        }
-        if (totalDeleted > 0) {
-          const d = document.createElement("span");
-          d.className = "mhh-ti-cot-del";
-          d.textContent = `-${totalDeleted}`;
-          diffPill.appendChild(d);
-        }
-        const openPreview = () =>
-          showTurnDiffHoverCard(diffPill, {
-            editedFiles,
-            totalAdded,
-            totalDeleted,
-            onOpenFile: openTurnEditedFileDiff,
-            onReviewFirst: triggerFirstTurnFileDiff,
-          });
-        diffPill.addEventListener("mouseenter", openPreview);
-        diffPill.addEventListener("focus", openPreview);
-        diffPill.addEventListener("mouseleave", () => scheduleHideTurnDiffHoverCard(165));
-        diffPill.addEventListener("blur", () => scheduleHideTurnDiffHoverCard(120));
-        diffPill.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          hideTurnDiffHoverCard();
-          triggerFirstTurnFileDiff();
-        });
-        cotHdrRow.appendChild(diffPill);
+      const wantSumText = countBits.length ? `${baseTitle} \u00b7 ${countBits.join(" \u00b7 ")}` : baseTitle;
+      const sumLbl = sumBtn.querySelector(".mhh-ti-cot-sum-lbl");
+      if (sumLbl && sumLbl.textContent !== wantSumText) {
+        sumLbl.textContent = wantSumText;
       }
 
-      const hasLeftReasoning = Boolean(thoughts.length > 0 || historicalChecklist.length > 0 || isLiveFrontier);
-      const useDualWorkbench = Boolean(
-        hasLeftReasoning &&
-          (editedFiles.length > 0 || (traceTools.length > 0 && (thoughts.length > 0 || historicalChecklist.length > 0)))
-      );
-
-      const cotBody = document.createElement("div");
-      cotBody.className = `mhh-ti-cot-body${useDualWorkbench ? " is-dual-layout" : ""}`;
-      cotBody.hidden = !initialExpanded;
-
-      const sanitizeThoughtMarkdown = (rawTh) =>
-        String(rawTh || "")
-          .replace(/<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/gi, "")
-          .replace(/<\/?[a-z]+-citation[^>]*>/gi, "")
-          .trim();
-
-      const appendReasoningNodes = (container) => {
-        for (const th of thoughts) {
-          const cleanedTh = sanitizeThoughtMarkdown(th);
-          if (!cleanedTh) continue;
-          const stepDiv = document.createElement("div");
-          stepDiv.className = "mhh-ti-cot-step";
-          stepDiv.appendChild(
-            buildFormattedTurnFragment(
-              cleanedTh,
-              act.projectPath || "",
-              resolvedWorkspaceId || act.workspaceId || "",
-              act.files || []
-            )
-          );
-          container.appendChild(stepDiv);
+      const diffSig =
+        editedFiles.length > 0
+          ? `${editedFiles.length}:${editedFiles[0].name}:${totalAdded}:${totalDeleted}:${isOrcaZh() ? "zh" : "en"}`
+          : "";
+      let diffPill = cotHdrRow.querySelector(":scope > .mhh-ti-cot-diff-pill");
+      if (!diffSig) {
+        if (diffPill) {
+          if (activeTurnDiffAnchorEl === diffPill) hideTurnDiffHoverCard();
+          diffPill.remove();
         }
-        if (thoughts.length === 0 && isLiveFrontier) {
-          const shim = document.createElement("div");
-          shim.className = "mhh-ti-cot-shimmer";
-          shim.textContent = L(
-            "\u6b63\u5728\u6d41\u5f0f\u540c\u6b65\u6a21\u578b\u63a8\u7406\u4e0e\u4e0a\u4e0b\u6587\u2026",
-            "Streaming reasoning thoughts\u2026"
-          );
-          container.appendChild(shim);
-        }
-        // Only render historical plan checklist inside collapsed-by-default completed turns; while isLiveFrontier is active, liveHud right below renders the single live checklist!
-        if (historicalChecklist.length > 0) {
-          const planBox = document.createElement("div");
-          planBox.className = "mhh-ti-cot-plan-box";
-          for (const item of historicalChecklist) {
-            const row = document.createElement("div");
-            const st =
-              item.status === "done"
-                ? "is-done"
-                : item.status === "in_progress"
-                  ? "is-running"
-                  : "is-pending";
-            row.className = `mhh-ti-live-step ${st}`.trim();
-            const mark = document.createElement("span");
-            mark.style.display = "inline-flex";
-            mark.style.flexShrink = "0";
-            mark.innerHTML = buildClientChecklistGlyphSvg(item.status);
-            const lbl = document.createElement("span");
-            lbl.style.overflow = "hidden";
-            lbl.style.textOverflow = "ellipsis";
-            lbl.style.whiteSpace = "nowrap";
-            lbl.textContent = item.title || item.label || item.text || "";
-            row.append(mark, lbl);
-            planBox.appendChild(row);
-          }
-          container.appendChild(planBox);
-        }
-      };
-
-      const buildToolPillNode = (tl) => {
-        const cleanDetail = tl.detail ? String(tl.detail).replace(/^["'`]+|["'`]+$/g, "") : "";
-        const cleanFp = tl.filePath ? String(tl.filePath).replace(/^["'`]+|["'`]+$/g, "") : "";
-        const badgeText = cleanDetail ? `${tl.name} \u00b7 ${cleanDetail}` : tl.name;
-        const el = document.createElement(cleanFp ? "button" : "span");
-        if (cleanFp) {
-          el.type = "button";
-          el.title = cleanFp;
-          el.addEventListener("click", (ev) => {
+      } else {
+        if (!diffPill) {
+          diffPill = document.createElement("button");
+          diffPill.type = "button";
+          diffPill.className = "mhh-ti-cot-diff-pill";
+          diffPill.dataset.turnDiffPill = "1";
+          const openPreview = () =>
+            showTurnDiffHoverCard(diffPill, {
+              editedFiles: ctx.editedFiles,
+              totalAdded: ctx.totalAdded,
+              totalDeleted: ctx.totalDeleted,
+              onOpenFile: (ef) => ctx.openTurnEditedFileDiff?.(ef),
+              onReviewFirst: () => ctx.triggerFirstTurnFileDiff?.(),
+            });
+          diffPill.addEventListener("mouseenter", openPreview);
+          diffPill.addEventListener("focus", openPreview);
+          diffPill.addEventListener("mouseleave", () => scheduleHideTurnDiffHoverCard(165));
+          diffPill.addEventListener("blur", () => scheduleHideTurnDiffHoverCard(120));
+          diffPill.addEventListener("click", (ev) => {
             ev.stopPropagation();
-            void openSmartFileOrArtifactInOrca({
-              filePath: cleanFp,
-              repoRoot: act.projectPath || "",
-              workspaceId: resolvedWorkspaceId || act.workspaceId || "",
-              syncExplorer: true,
-            });
+            hideTurnDiffHoverCard();
+            ctx.triggerFirstTurnFileDiff?.();
           });
+          cotHdrRow.appendChild(diffPill);
         }
-        el.className = "mhh-ti-cot-tool";
-        el.textContent = badgeText;
-        return el;
-      };
-
-      const appendChangesAndTraceNodes = (container) => {
-        if (editedFiles.length > 0) {
-          const editList = document.createElement("div");
-          editList.className = "mhh-ti-cot-edit-list";
-          for (const ef of editedFiles) {
-            const row = document.createElement("button");
-            row.type = "button";
-            row.className = "mhh-ti-cot-edit-row";
-            row.title = ef.filePath
-              ? `${ef.filePath}\n${L("\u70b9\u51fb\u5728\u5bf9\u8bdd\u53f3\u4fa7\u5206\u5c4f\u67e5\u770b Diff \u53d8\u66f4", "Click to inspect semantic diff in side split")}`
-              : ef.name;
-            const left = document.createElement("span");
-            left.className = "mhh-ti-cot-edit-left";
-            left.appendChild(buildFileTypeBadgeNode(ef.filePath || ef.name));
-            const nm = document.createElement("span");
-            nm.className = "mhh-ti-cot-edit-name";
-            nm.textContent = ef.name;
-            left.appendChild(nm);
-
-            const stat = document.createElement("span");
-            stat.className = "mhh-ti-cot-edit-stat";
-            if (ef.added > 0 || ef.deleted > 0) {
-              if (ef.added > 0) {
-                const a = document.createElement("span");
-                a.className = "mhh-ti-cot-add";
-                a.textContent = `+${ef.added}`;
-                stat.appendChild(a);
-              }
-              if (ef.deleted > 0) {
-                const d = document.createElement("span");
-                d.className = "mhh-ti-cot-del";
-                d.textContent = `-${ef.deleted}`;
-                stat.appendChild(d);
-              }
-            } else {
-              stat.textContent = L("\u5df2\u7f16\u8f91", "Edited");
-            }
-            row.append(left, stat);
-            row.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              openTurnEditedFileDiff(ef);
-            });
-            editList.appendChild(row);
-          }
-          container.appendChild(editList);
-        }
-
-        if (traceTools.length > 0) {
-          if (traceTools.length <= 4 && editedFiles.length === 0) {
-            const toolWrap = document.createElement("div");
-            toolWrap.className = "mhh-ti-cot-tools";
-            for (const tl of traceTools) toolWrap.appendChild(buildToolPillNode(tl));
-            container.appendChild(toolWrap);
-          } else {
-            // 始终置顶展示最新 2 条活跃工具，其余折叠入轻量抽屉，彻底消灭 57 个灰色工具胶囊淹没文字思维链的乱象
-            const latestActive = traceTools.slice(-2);
-            const olderRest = traceTools.slice(0, -2);
-            const recentWrap = document.createElement("div");
-            recentWrap.className = "mhh-ti-cot-tools";
-            for (const tl of latestActive) recentWrap.appendChild(buildToolPillNode(tl));
-            container.appendChild(recentWrap);
-
-            if (olderRest.length > 0) {
-              const det = document.createElement("details");
-              det.className = "mhh-ti-cot-trace-details";
-              const sum = document.createElement("summary");
-              sum.textContent = L(
-                `\u67e5\u770b\u5176\u4f59 ${olderRest.length} \u6b21\u8bfb\u53d6\u4e0e\u547d\u4ee4 \u25be`,
-                `Show ${olderRest.length} earlier reads & commands \u25be`
-              );
-              det.addEventListener("toggle", () => {
-                det.dataset.userToggled = "1";
-              });
-              const restWrap = document.createElement("div");
-              restWrap.className = "mhh-ti-cot-tools";
-              restWrap.style.marginTop = "4px";
-              for (const tl of olderRest) restWrap.appendChild(buildToolPillNode(tl));
-              det.append(sum, restWrap);
-              container.appendChild(det);
-            }
-          }
-        }
-      };
-
-      if (useDualWorkbench) {
-        const dual = document.createElement("div");
-        dual.className = "mhh-ti-cot-dual";
-
-        const leftCol = document.createElement("div");
-        leftCol.className = "mhh-ti-cot-col is-reasoning mhh-ti-cot-left-scroll";
-        const leftHdr = document.createElement("div");
-        leftHdr.className = "mhh-ti-cot-col-hdr";
-        const leftTitle = document.createElement("span");
-        leftTitle.textContent = historicalChecklist.length > 0
-          ? L("\u601d\u7ef4\u94fe\u4e0e\u6267\u884c\u8ba1\u5212", "Reasoning & Plan")
-          : L("\u6587\u5b57\u601d\u7ef4\u94fe", "Reasoning");
-        const leftCnt = document.createElement("span");
-        leftCnt.textContent = thoughts.length > 0 ? `${thoughts.length}` : "";
-        leftHdr.append(leftTitle, leftCnt);
-        leftCol.appendChild(leftHdr);
-        appendReasoningNodes(leftCol);
-        bindCotPaneScrollMemory(leftCol, `${turnKey}::left`);
-
-        const rightCol = document.createElement("div");
-        rightCol.className = "mhh-ti-cot-col is-changes mhh-ti-cot-right-scroll";
-        const rightHdr = document.createElement("div");
-        rightHdr.className = "mhh-ti-cot-col-hdr";
-        const rightTitle = document.createElement("span");
-        rightTitle.textContent = editedFiles.length > 0
-          ? L("\u5b9e\u65f6\u6587\u4ef6\u53d8\u66f4\u4e0e\u8f68\u8ff9", "File Changes & Trace")
-          : L("\u6267\u884c\u8f68\u8ff9", "Tool Trace");
-        const rightHdrActs = document.createElement("span");
-        rightHdrActs.className = "mhh-ti-cot-col-hdr-right";
-        const rightStat = document.createElement("span");
-        rightStat.className = "mhh-ti-cot-edit-stat";
-        if (totalAdded > 0 || totalDeleted > 0) {
+        if (diffPill.dataset.diffSig !== diffSig) {
+          diffPill.dataset.diffSig = diffSig;
+          diffPill.replaceChildren();
+          const pillName = document.createElement("span");
+          pillName.textContent =
+            editedFiles.length === 1
+              ? editedFiles[0].name
+              : L(`${editedFiles.length} \u4e2a\u6587\u4ef6`, `${editedFiles.length} files`);
+          diffPill.appendChild(pillName);
           if (totalAdded > 0) {
             const a = document.createElement("span");
             a.className = "mhh-ti-cot-add";
             a.textContent = `+${totalAdded}`;
-            rightStat.appendChild(a);
+            diffPill.appendChild(a);
           }
           if (totalDeleted > 0) {
             const d = document.createElement("span");
             d.className = "mhh-ti-cot-del";
             d.textContent = `-${totalDeleted}`;
-            rightStat.appendChild(d);
+            diffPill.appendChild(d);
           }
-        } else if (editedFiles.length > 0) {
-          rightStat.textContent = `${editedFiles.length}`;
         }
-        rightHdrActs.appendChild(rightStat);
-        if (editedFiles.length > 0) {
-          const miniRevBtn = document.createElement("button");
-          miniRevBtn.type = "button";
-          miniRevBtn.className = "mhh-ti-cot-review-mini";
-          miniRevBtn.textContent = `${L("\u5ba1\u9605", "Review")} \u2197`;
-          miniRevBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            triggerFirstTurnFileDiff();
-          });
-          rightHdrActs.appendChild(miniRevBtn);
-        }
-        rightHdr.append(rightTitle, rightHdrActs);
-        rightCol.appendChild(rightHdr);
-        appendChangesAndTraceNodes(rightCol);
-        bindCotPaneScrollMemory(rightCol, `${turnKey}::right`);
-
-        dual.append(leftCol, rightCol);
-        cotBody.appendChild(dual);
-      } else {
-        appendReasoningNodes(cotBody);
-        appendChangesAndTraceNodes(cotBody);
-        bindCotPaneScrollMemory(cotBody, `${turnKey}::left`);
       }
 
-      sumBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const nextOpen = cotBody.hidden;
-        if (nextOpen) hideTurnDiffHoverCard();
-        cotBody.hidden = !nextOpen;
-        cot.classList.toggle("is-expanded", nextOpen);
-        cot.dataset.userToggled = "1";
-        sumBtn.setAttribute("aria-expanded", String(nextOpen));
-      });
+      const hasLeftReasoning = Boolean(thoughts.length > 0 || historicalChecklist.length > 0 || isLiveFrontier);
+      const useDualWorkbench = Boolean(
+        hasLeftReasoning &&
+          (editedFiles.length > 0 ||
+            (traceTools.length > 0 && (thoughts.length > 0 || historicalChecklist.length > 0)))
+      );
+      const lastThStr = thoughts.length ? String(thoughts[thoughts.length - 1] || "") : "";
+      const cotBodySig = [
+        useDualWorkbench ? "dual" : "single",
+        isLiveFrontier && thoughts.length === 0 ? "shimmer" : "noshimmer",
+        thoughts.length,
+        thoughts.reduce((n, x) => n + String(x || "").length, 0),
+        lastThStr.slice(-64),
+        historicalChecklist.map((c) => `${c?.status || ""}:${c?.title || c?.label || ""}`).join("|"),
+        editedFiles.map((f) => `${f.filePath || f.name}:${f.added}:${f.deleted}`).join("|"),
+        traceTools.map((tl) => `${tl.name}:${tl.detail || ""}`).join("|"),
+        isOrcaZh() ? "zh" : "en",
+      ].join("::");
 
-      cot.append(cotHdrRow, cotBody);
-      wrap.appendChild(cot);
+      if (cotBody.dataset.cotBodySig !== cotBodySig) {
+        const captureCotPane = (sel, subKey) => {
+          const el = cotBody.querySelector(sel);
+          if (!el) {
+            if (!useDualWorkbench && cotBody.childElementCount > 0 && subKey === "left") {
+              const dist = cotBody.scrollHeight - cotBody.scrollTop - cotBody.clientHeight;
+              const mem = cotScrollStateByTurnKey.get(`${turnKey}::left`);
+              return {
+                scrollTop: cotBody.scrollTop,
+                pinnedUp: cotBody.scrollHeight > cotBody.clientHeight + 4 ? dist >= 34 : Boolean(mem?.pinnedUp),
+              };
+            }
+            return cotScrollStateByTurnKey.get(`${turnKey}::${subKey}`) || null;
+          }
+          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+          const mem = cotScrollStateByTurnKey.get(`${turnKey}::${subKey}`);
+          return {
+            scrollTop: el.scrollTop,
+            pinnedUp: el.scrollHeight > el.clientHeight + 4 ? dist >= 34 : Boolean(mem?.pinnedUp),
+          };
+        };
+        const prevLeft = captureCotPane(".mhh-ti-cot-left-scroll", "left");
+        const prevRight = captureCotPane(".mhh-ti-cot-right-scroll", "right");
+        const oldTraceDetails = cotBody.querySelector(".mhh-ti-cot-trace-details");
+        const prevTraceToggled = oldTraceDetails?.dataset?.userToggled === "1";
+        const prevTraceOpen = Boolean(oldTraceDetails?.open);
+
+        cotBody.dataset.cotBodySig = cotBodySig;
+        cotBody.className = `mhh-ti-cot-body${useDualWorkbench ? " is-dual-layout" : ""}`;
+        cotBody.replaceChildren();
+
+        const sanitizeThoughtMarkdown = (rawTh) =>
+          String(rawTh || "")
+            .replace(/<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/gi, "")
+            .replace(/<\/?[a-z]+-citation[^>]*>/gi, "")
+            .trim();
+
+        const appendReasoningNodes = (container) => {
+          for (const th of thoughts) {
+            const cleanedTh = sanitizeThoughtMarkdown(th);
+            if (!cleanedTh) continue;
+            const stepDiv = document.createElement("div");
+            stepDiv.className = "mhh-ti-cot-step";
+            stepDiv.appendChild(
+              buildFormattedTurnFragment(
+                cleanedTh,
+                act.projectPath || "",
+                resolvedWorkspaceId || act.workspaceId || "",
+                act.files || []
+              )
+            );
+            container.appendChild(stepDiv);
+          }
+          if (thoughts.length === 0 && isLiveFrontier) {
+            const shim = document.createElement("div");
+            shim.className = "mhh-ti-cot-shimmer";
+            shim.textContent = L(
+              "\u6b63\u5728\u6d41\u5f0f\u540c\u6b65\u6a21\u578b\u63a8\u7406\u4e0e\u4e0a\u4e0b\u6587\u2026",
+              "Streaming reasoning thoughts\u2026"
+            );
+            container.appendChild(shim);
+          }
+          if (historicalChecklist.length > 0) {
+            const planBox = document.createElement("div");
+            planBox.className = "mhh-ti-cot-plan-box";
+            for (const item of historicalChecklist) {
+              const row = document.createElement("div");
+              const st =
+                item.status === "done"
+                  ? "is-done"
+                  : item.status === "in_progress"
+                    ? "is-running"
+                    : "is-pending";
+              row.className = `mhh-ti-live-step ${st}`.trim();
+              const mark = document.createElement("span");
+              mark.style.display = "inline-flex";
+              mark.style.flexShrink = "0";
+              mark.innerHTML = buildClientChecklistGlyphSvg(item.status);
+              const lbl = document.createElement("span");
+              lbl.style.overflow = "hidden";
+              lbl.style.textOverflow = "ellipsis";
+              lbl.style.whiteSpace = "nowrap";
+              lbl.textContent = item.title || item.label || item.text || "";
+              row.append(mark, lbl);
+              planBox.appendChild(row);
+            }
+            container.appendChild(planBox);
+          }
+        };
+
+        const buildToolPillNode = (tl) => {
+          const cleanDetail = tl.detail ? String(tl.detail).replace(/^["'`]+|["'`]+$/g, "") : "";
+          const cleanFp = tl.filePath ? String(tl.filePath).replace(/^["'`]+|["'`]+$/g, "") : "";
+          const badgeText = cleanDetail ? `${tl.name} \u00b7 ${cleanDetail}` : tl.name;
+          const el = document.createElement(cleanFp ? "button" : "span");
+          if (cleanFp) {
+            el.type = "button";
+            el.title = cleanFp;
+            el.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              void openSmartFileOrArtifactInOrca({
+                filePath: cleanFp,
+                repoRoot: (ctx.act || act).projectPath || "",
+                workspaceId: (ctx.resolvedWorkspaceId || resolvedWorkspaceId) || (ctx.act || act).workspaceId || "",
+                syncExplorer: true,
+              });
+            });
+          }
+          el.className = "mhh-ti-cot-tool";
+          el.textContent = badgeText;
+          return el;
+        };
+
+        const appendChangesAndTraceNodes = (container) => {
+          if (editedFiles.length > 0) {
+            const editList = document.createElement("div");
+            editList.className = "mhh-ti-cot-edit-list";
+            for (const ef of editedFiles) {
+              const row = document.createElement("button");
+              row.type = "button";
+              row.className = "mhh-ti-cot-edit-row";
+              row.title = ef.filePath
+                ? `${ef.filePath}\n${L("\u70b9\u51fb\u5728\u5bf9\u8bdd\u53f3\u4fa7\u5206\u5c4f\u67e5\u770b Diff \u53d8\u66f4", "Click to inspect semantic diff in side split")}`
+                : ef.name;
+              const left = document.createElement("span");
+              left.className = "mhh-ti-cot-edit-left";
+              left.appendChild(buildFileTypeBadgeNode(ef.filePath || ef.name));
+              const nm = document.createElement("span");
+              nm.className = "mhh-ti-cot-edit-name";
+              nm.textContent = ef.name;
+              left.appendChild(nm);
+
+              const stat = document.createElement("span");
+              stat.className = "mhh-ti-cot-edit-stat";
+              if (ef.added > 0 || ef.deleted > 0) {
+                if (ef.added > 0) {
+                  const a = document.createElement("span");
+                  a.className = "mhh-ti-cot-add";
+                  a.textContent = `+${ef.added}`;
+                  stat.appendChild(a);
+                }
+                if (ef.deleted > 0) {
+                  const d = document.createElement("span");
+                  d.className = "mhh-ti-cot-del";
+                  d.textContent = `-${ef.deleted}`;
+                  stat.appendChild(d);
+                }
+              } else {
+                stat.textContent = L("\u5df2\u7f16\u8f91", "Edited");
+              }
+              row.append(left, stat);
+              row.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                openTurnEditedFileDiff(ef);
+              });
+              editList.appendChild(row);
+            }
+            container.appendChild(editList);
+          }
+
+          if (traceTools.length > 0) {
+            if (traceTools.length <= 4 && editedFiles.length === 0) {
+              const toolWrap = document.createElement("div");
+              toolWrap.className = "mhh-ti-cot-tools";
+              for (const tl of traceTools) toolWrap.appendChild(buildToolPillNode(tl));
+              container.appendChild(toolWrap);
+            } else {
+              const latestActive = traceTools.slice(-2);
+              const olderRest = traceTools.slice(0, -2);
+              const recentWrap = document.createElement("div");
+              recentWrap.className = "mhh-ti-cot-tools";
+              for (const tl of latestActive) recentWrap.appendChild(buildToolPillNode(tl));
+              container.appendChild(recentWrap);
+
+              if (olderRest.length > 0) {
+                const det = document.createElement("details");
+                det.className = "mhh-ti-cot-trace-details";
+                if (prevTraceToggled) {
+                  det.open = prevTraceOpen;
+                  det.dataset.userToggled = "1";
+                }
+                const sum = document.createElement("summary");
+                sum.textContent = L(
+                  `\u67e5\u770b\u5176\u4f59 ${olderRest.length} \u6b21\u8bfb\u53d6\u4e0e\u547d\u4ee4 \u25be`,
+                  `Show ${olderRest.length} earlier reads & commands \u25be`
+                );
+                det.addEventListener("toggle", () => {
+                  det.dataset.userToggled = "1";
+                });
+                const restWrap = document.createElement("div");
+                restWrap.className = "mhh-ti-cot-tools";
+                restWrap.style.marginTop = "4px";
+                for (const tl of olderRest) restWrap.appendChild(buildToolPillNode(tl));
+                det.append(sum, restWrap);
+                container.appendChild(det);
+              }
+            }
+          }
+        };
+
+        if (useDualWorkbench) {
+          const dual = document.createElement("div");
+          dual.className = "mhh-ti-cot-dual";
+
+          const leftCol = document.createElement("div");
+          leftCol.className = "mhh-ti-cot-col is-reasoning mhh-ti-cot-left-scroll";
+          const leftHdr = document.createElement("div");
+          leftHdr.className = "mhh-ti-cot-col-hdr";
+          const leftTitle = document.createElement("span");
+          leftTitle.textContent =
+            historicalChecklist.length > 0
+              ? L("\u601d\u7ef4\u94fe\u4e0e\u6267\u884c\u8ba1\u5212", "Reasoning & Plan")
+              : L("\u6587\u5b57\u601d\u7ef4\u94fe", "Reasoning");
+          const leftCnt = document.createElement("span");
+          leftCnt.textContent = thoughts.length > 0 ? `${thoughts.length}` : "";
+          leftHdr.append(leftTitle, leftCnt);
+          leftCol.appendChild(leftHdr);
+          appendReasoningNodes(leftCol);
+          bindCotPaneScrollMemory(leftCol, `${turnKey}::left`);
+
+          const rightCol = document.createElement("div");
+          rightCol.className = "mhh-ti-cot-col is-changes mhh-ti-cot-right-scroll";
+          const rightHdr = document.createElement("div");
+          rightHdr.className = "mhh-ti-cot-col-hdr";
+          const rightTitle = document.createElement("span");
+          rightTitle.textContent =
+            editedFiles.length > 0
+              ? L("\u5b9e\u65f6\u6587\u4ef6\u53d8\u66f4\u4e0e\u8f68\u8ff9", "File Changes & Trace")
+              : L("\u6267\u884c\u8f68\u8ff9", "Tool Trace");
+          const rightHdrActs = document.createElement("span");
+          rightHdrActs.className = "mhh-ti-cot-col-hdr-right";
+          const rightStat = document.createElement("span");
+          rightStat.className = "mhh-ti-cot-edit-stat";
+          if (totalAdded > 0 || totalDeleted > 0) {
+            if (totalAdded > 0) {
+              const a = document.createElement("span");
+              a.className = "mhh-ti-cot-add";
+              a.textContent = `+${totalAdded}`;
+              rightStat.appendChild(a);
+            }
+            if (totalDeleted > 0) {
+              const d = document.createElement("span");
+              d.className = "mhh-ti-cot-del";
+              d.textContent = `-${totalDeleted}`;
+              rightStat.appendChild(d);
+            }
+          } else if (editedFiles.length > 0) {
+            rightStat.textContent = `${editedFiles.length}`;
+          }
+          rightHdrActs.appendChild(rightStat);
+          if (editedFiles.length > 0) {
+            const miniRevBtn = document.createElement("button");
+            miniRevBtn.type = "button";
+            miniRevBtn.className = "mhh-ti-cot-review-mini";
+            miniRevBtn.textContent = `${L("\u5ba1\u9605", "Review")} \u2197`;
+            miniRevBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              ctx.triggerFirstTurnFileDiff?.();
+            });
+            rightHdrActs.appendChild(miniRevBtn);
+          }
+          rightHdr.append(rightTitle, rightHdrActs);
+          rightCol.appendChild(rightHdr);
+          appendChangesAndTraceNodes(rightCol);
+          bindCotPaneScrollMemory(rightCol, `${turnKey}::right`);
+
+          dual.append(leftCol, rightCol);
+          cotBody.appendChild(dual);
+        } else {
+          appendReasoningNodes(cotBody);
+          appendChangesAndTraceNodes(cotBody);
+          if (!cotBody.dataset.boundLeftScroll) {
+            cotBody.dataset.boundLeftScroll = "1";
+            bindCotPaneScrollMemory(cotBody, `${turnKey}::left`);
+          }
+        }
+
+        const restoreCotPane = (el, prev, subKey) => {
+          if (!el) return;
+          if (isLiveFrontier && (!prev || !prev.pinnedUp)) {
+            el.scrollTop = el.scrollHeight;
+          } else if (prev && prev.scrollTop > 0) {
+            el.scrollTop = prev.scrollTop;
+          }
+          if (turnKey) {
+            cotScrollStateByTurnKey.set(`${turnKey}::${subKey}`, {
+              scrollTop: el.scrollTop,
+              pinnedUp: Boolean(prev?.pinnedUp),
+            });
+          }
+        };
+        restoreCotPane(
+          useDualWorkbench ? cotBody.querySelector(".mhh-ti-cot-left-scroll") : cotBody,
+          prevLeft,
+          "left"
+        );
+        if (useDualWorkbench) {
+          restoreCotPane(cotBody.querySelector(".mhh-ti-cot-right-scroll"), prevRight, "right");
+        }
+      }
     }
 
+    // 3) User Attachment Gallery (`.mhh-turn-att-strip`), Message Bubble (`.mhh-ti-bubble`), and Persistent Hover Actions (`.mhh-ti-turn-actions`)
     const cleanBody = String(t.body || "").trim();
-    const nativeAtts = t.role === "user" && Array.isArray(t.attachments) ? t.attachments : [];
-    if (t.role === "user" || cleanBody || nativeAtts.length > 0) {
-      let displayBody = String(t.body || "");
-      const extractedAtts = [];
+    const nativeAtts = isUser && Array.isArray(t.attachments) ? t.attachments : [];
+    let displayBody = "";
+    const extractedAtts = [];
+    if (isUser || cleanBody || nativeAtts.length > 0) {
+      displayBody = String(t.body || "");
       const seenAttKeys = new Set();
       const pushTurnAtt = (attObj) => {
         if (!attObj) return;
@@ -18529,7 +18840,7 @@
           isFile: !na.isDirectory,
         });
       }
-      if (t.role === "user" && displayBody.includes("## Attached Files & Folders")) {
+      if (isUser && displayBody.includes("## Attached Files & Folders")) {
         const bodyLines = displayBody.split(/\r?\n/);
         const keptLines = [];
         let inAttSec = false;
@@ -18559,65 +18870,94 @@
         }
         displayBody = keptLines.join("\n").trim();
       }
+    }
 
-      // Screenshot 2 Effect: Render crisp 68x68 rounded-12px square thumbnail gallery DIRECTLY ABOVE the user message bubble
-      if (t.role === "user" && extractedAtts.length > 0) {
-        const strip = document.createElement("div");
-        strip.className = "mhh-turn-att-strip";
-        for (const att of extractedAtts) {
-          const tMeta = inferClientFileTypeMeta(att.path || att.name || "", att);
-          const isImg = Boolean((att.isImage || tMeta.isImage || att.dataUrl) && !att.isDirectory);
-          const cardEl = document.createElement("div");
-          cardEl.className = `mhh-turn-att-card${isImg ? " is-image-tile" : ""}`;
-          cardEl.title = `${att.path || att.name}\n${L("\u70b9\u51fb\u5728\u5f53\u524d\u9875\u9884\u89c8 \u00b7 \u53f3\u952e\u590d\u5236", "Click for in-page preview \u00b7 Right-click to copy")}`;
-          if (isImg) {
-            const th = document.createElement("img");
-            th.className = "mhh-turn-att-thumb";
-            th.decoding = "async";
-            th.alt = att.name || "attachment";
-            bindResilientLocalImage(th, att.path || "", att.dataUrl || "");
-            cardEl.appendChild(th);
-          } else {
-            const icBox = document.createElement("span");
-            icBox.style.display = "inline-flex";
-            if (att.isDirectory) icBox.innerHTML = buildFolderSvg();
-            else icBox.appendChild(buildFileTypeBadgeNode(att.path || att.name));
-            const nm = document.createElement("span");
-            nm.style.overflow = "hidden";
-            nm.style.textOverflow = "ellipsis";
-            nm.style.whiteSpace = "nowrap";
-            nm.textContent = att.name;
-            cardEl.append(icBox, nm);
-          }
-          if (att.path) {
-            const cpBtn = document.createElement("button");
-            cpBtn.type = "button";
-            cpBtn.className = "mhh-ti-att-act-btn";
-            cpBtn.title = L("\u590d\u5236\u9644\u4ef6", "Copy attachment");
-            cpBtn.innerHTML = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
-            cpBtn.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              void copyAttachmentItemToClipboard(att);
-            });
-            cardEl.appendChild(cpBtn);
-          }
-          cardEl.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            const previewEntry = att.dataUrl && !att.path ? { name: att.name, imageUrl: att.dataUrl } : att;
-            const galleryEntries = extractedAtts.map((x) =>
-              x.dataUrl && !x.path ? { name: x.name, imageUrl: x.dataUrl } : x
-            );
-            void previewAttachedItemInPlace(previewEntry, act.projectPath || "", galleryEntries);
-          });
-          strip.appendChild(cardEl);
+    const attSig =
+      isUser && extractedAtts.length > 0
+        ? extractedAtts
+            .map((a) => `${a.path || a.name || ""}:${(a.dataUrl || "").length}:${a.isImage ? 1 : 0}:${a.isDirectory ? 1 : 0}`)
+            .join("|")
+        : "";
+    let strip = wrap.querySelector(":scope > .mhh-turn-att-strip");
+    if (!attSig) {
+      strip?.remove();
+      strip = null;
+    } else if (!strip || strip.dataset.attSig !== attSig) {
+      strip?.remove();
+      strip = document.createElement("div");
+      strip.className = "mhh-turn-att-strip";
+      strip.dataset.attSig = attSig;
+      for (const att of extractedAtts) {
+        const tMeta = inferClientFileTypeMeta(att.path || att.name || "", att);
+        const isImg = Boolean((att.isImage || tMeta.isImage || att.dataUrl) && !att.isDirectory);
+        const cardEl = document.createElement("div");
+        cardEl.className = `mhh-turn-att-card${isImg ? " is-image-tile" : ""}`;
+        cardEl.title = `${att.path || att.name}\n${L("\u70b9\u51fb\u5728\u5f53\u524d\u9875\u9884\u89c8 \u00b7 \u53f3\u952e\u590d\u5236", "Click for in-page preview \u00b7 Right-click to copy")}`;
+        if (isImg) {
+          const th = document.createElement("img");
+          th.className = "mhh-turn-att-thumb";
+          th.decoding = "async";
+          th.alt = att.name || "attachment";
+          bindResilientLocalImage(th, att.path || "", att.dataUrl || "");
+          cardEl.appendChild(th);
+        } else {
+          const icBox = document.createElement("span");
+          icBox.style.display = "inline-flex";
+          if (att.isDirectory) icBox.innerHTML = buildFolderSvg();
+          else icBox.appendChild(buildFileTypeBadgeNode(att.path || att.name));
+          const nm = document.createElement("span");
+          nm.style.overflow = "hidden";
+          nm.style.textOverflow = "ellipsis";
+          nm.style.whiteSpace = "nowrap";
+          nm.textContent = att.name;
+          cardEl.append(icBox, nm);
         }
-        wrap.appendChild(strip);
+        if (att.path) {
+          const cpBtn = document.createElement("button");
+          cpBtn.type = "button";
+          cpBtn.className = "mhh-ti-att-act-btn";
+          cpBtn.title = L("\u590d\u5236\u9644\u4ef6", "Copy attachment");
+          cpBtn.innerHTML = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+          cpBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            void copyAttachmentItemToClipboard(att);
+          });
+          cardEl.appendChild(cpBtn);
+        }
+        cardEl.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const previewEntry = att.dataUrl && !att.path ? { name: att.name, imageUrl: att.dataUrl } : att;
+          const galleryEntries = extractedAtts.map((x) =>
+            x.dataUrl && !x.path ? { name: x.name, imageUrl: x.dataUrl } : x
+          );
+          void previewAttachedItemInPlace(previewEntry, (ctx.act || act).projectPath || "", galleryEntries);
+        });
+        strip.appendChild(cardEl);
       }
+      insertAfterAnchor(strip, cot || roleLbl);
+    } else {
+      insertAfterAnchor(strip, cot || roleLbl);
+    }
 
-      if (displayBody || (t.role !== "user" && cleanBody)) {
-        const bubble = document.createElement("div");
+    const wantBubble = Boolean(
+      (isUser || cleanBody || nativeAtts.length > 0) && (displayBody || (!isUser && cleanBody))
+    );
+    const bodySig = wantBubble
+      ? `${act.projectPath || ""}::${resolvedWorkspaceId || act.workspaceId || ""}::${(act.files || []).length}::${displayBody}`
+      : "";
+    let bubble = wrap.querySelector(":scope > .mhh-ti-bubble");
+    if (!wantBubble) {
+      bubble?.remove();
+      bubble = null;
+    } else {
+      if (!bubble) {
+        bubble = document.createElement("div");
         bubble.className = "mhh-ti-bubble";
-        bubble.appendChild(
+      }
+      insertAfterAnchor(bubble, strip || cot || roleLbl);
+      if (bubble.dataset.bodySig !== bodySig) {
+        bubble.dataset.bodySig = bodySig;
+        bubble.replaceChildren(
           buildFormattedTurnFragment(
             displayBody,
             act.projectPath,
@@ -18625,75 +18965,104 @@
             act.files || []
           )
         );
-        wrap.appendChild(bubble);
-      }
-
-      // Hover message action bar with Copy & Reuse-in-Composer under user & assistant messages
-      const copyableText = String(displayBody || cleanBody || "").trim();
-      if (copyableText) {
-        const actionsBar = document.createElement("div");
-        actionsBar.className = "mhh-ti-turn-actions";
-
-        const copyBtn = document.createElement("button");
-        copyBtn.type = "button";
-        copyBtn.className = "mhh-ti-msg-act-btn";
-        copyBtn.dataset.turnAction = "copy";
-        copyBtn.title = L("\u590d\u5236\u6d88\u606f", "Copy message");
-        copyBtn.setAttribute("aria-label", L("\u590d\u5236\u6d88\u606f", "Copy message"));
-        const copySvg = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
-        const checkSvg = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
-        copyBtn.innerHTML = `${copySvg}<span>${L("\u590d\u5236", "Copy")}</span>`;
-        copyBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          void writeTextToSystemClipboard(copyableText).then((ok) => {
-            if (!ok) return;
-            copyBtn.classList.add("is-copied");
-            actionsBar.classList.add("is-copied");
-            copyBtn.innerHTML = `${checkSvg}<span>${L("\u5df2\u590d\u5236", "Copied")}</span>`;
-            window.setTimeout(() => {
-              copyBtn.classList.remove("is-copied");
-              actionsBar.classList.remove("is-copied");
-              copyBtn.innerHTML = `${copySvg}<span>${L("\u590d\u5236", "Copy")}</span>`;
-            }, 1450);
-          });
-        });
-        actionsBar.appendChild(copyBtn);
-
-        if (t.role === "user") {
-          const reuseBtn = document.createElement("button");
-          reuseBtn.type = "button";
-          reuseBtn.className = "mhh-ti-msg-act-btn";
-          reuseBtn.dataset.turnAction = "reuse";
-          reuseBtn.title = L("\u586b\u5165\u8f93\u5165\u6846\u91cd\u65b0\u7f16\u8f91", "Edit & reuse in composer");
-          reuseBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
-          reuseBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            const taEl = threadInspector.querySelector(".mhh-ti-textarea");
-            if (taEl instanceof HTMLTextAreaElement) {
-              taEl.value = copyableText;
-              if (activeInspectedConversation) {
-                draftTextBySessionKey.set(
-                  `${activeInspectedConversation.harness}:${activeInspectedConversation.sessionId}`,
-                  copyableText
-                );
-              }
-              taEl.dispatchEvent(new Event("input", { bubbles: true }));
-              taEl.focus();
-            }
-          });
-          actionsBar.appendChild(reuseBtn);
-        }
-
-        wrap.appendChild(actionsBar);
       }
     }
-    if (t.errorText) {
-      const errBox = document.createElement("div");
-      errBox.className = "mhh-ti-turn-error";
-      errBox.textContent = String(t.errorText);
-      wrap.appendChild(errBox);
+
+    const copyableText =
+      isUser || cleanBody || nativeAtts.length > 0 ? String(displayBody || cleanBody || "").trim() : "";
+    wrap.dataset.copyableText = copyableText;
+    let actionsBar = wrap.querySelector(":scope > .mhh-ti-turn-actions");
+    if (!copyableText) {
+      actionsBar?.remove();
+      actionsBar = null;
+    } else if (!actionsBar) {
+      // Mount ONCE per turn card; subsequent streaming ticks only update `wrap.dataset.copyableText` so `.mhh-ti-turn-actions` (`Copy`) NEVER unmounts or re-triggers opacity transition!
+      actionsBar = document.createElement("div");
+      actionsBar.className = "mhh-ti-turn-actions";
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "mhh-ti-msg-act-btn";
+      copyBtn.dataset.turnAction = "copy";
+      copyBtn.title = L("\u590d\u5236\u6d88\u606f", "Copy message");
+      copyBtn.setAttribute("aria-label", L("\u590d\u5236\u6d88\u606f", "Copy message"));
+      const copySvg = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+      const checkSvg = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+      copyBtn.innerHTML = `${copySvg}<span>${L("\u590d\u5236", "Copy")}</span>`;
+      copyBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const latestCopyText = wrap.dataset.copyableText || "";
+        void writeTextToSystemClipboard(latestCopyText).then((ok) => {
+          if (!ok) return;
+          copyBtn.classList.add("is-copied");
+          actionsBar.classList.add("is-copied");
+          copyBtn.innerHTML = `${checkSvg}<span>${L("\u5df2\u590d\u5236", "Copied")}</span>`;
+          window.setTimeout(() => {
+            copyBtn.classList.remove("is-copied");
+            actionsBar.classList.remove("is-copied");
+            copyBtn.innerHTML = `${copySvg}<span>${L("\u590d\u5236", "Copy")}</span>`;
+          }, 1450);
+        });
+      });
+      actionsBar.appendChild(copyBtn);
+
+      if (isUser) {
+        const reuseBtn = document.createElement("button");
+        reuseBtn.type = "button";
+        reuseBtn.className = "mhh-ti-msg-act-btn";
+        reuseBtn.dataset.turnAction = "reuse";
+        reuseBtn.title = L("\u586b\u5165\u8f93\u5165\u6846\u91cd\u65b0\u7f16\u8f91", "Edit & reuse in composer");
+        reuseBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+        reuseBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const latestReuseText = wrap.dataset.copyableText || "";
+          const taEl = threadInspector.querySelector(".mhh-ti-textarea");
+          if (taEl instanceof HTMLTextAreaElement) {
+            taEl.value = latestReuseText;
+            if (activeInspectedConversation) {
+              draftTextBySessionKey.set(
+                `${activeInspectedConversation.harness}:${activeInspectedConversation.sessionId}`,
+                latestReuseText
+              );
+            }
+            taEl.dispatchEvent(new Event("input", { bubbles: true }));
+            taEl.focus();
+          }
+        });
+        actionsBar.appendChild(reuseBtn);
+      }
+      insertAfterAnchor(actionsBar, bubble || strip || cot || roleLbl);
+    } else {
+      insertAfterAnchor(actionsBar, bubble || strip || cot || roleLbl);
+    }
+
+    // 4) Error Callout (`.mhh-ti-turn-error`)
+    const errStr = t.errorText ? String(t.errorText) : "";
+    let errBox = wrap.querySelector(":scope > .mhh-ti-turn-error");
+    if (!errStr) {
+      errBox?.remove();
+    } else {
+      if (!errBox) {
+        errBox = document.createElement("div");
+        errBox.className = "mhh-ti-turn-error";
+        wrap.appendChild(errBox);
+      }
+      if (errBox.textContent !== errStr) errBox.textContent = errStr;
+    }
+
+    if (streamEl && wrap.isConnected) {
+      if (opts.autoFollowStreamBottom) {
+        streamEl.scrollTop = streamEl.scrollHeight;
+      } else if (opts.preserveStreamScroll) {
+        streamEl.scrollTop = prevStreamScrollTop;
+      }
     }
     return wrap;
+  }
+
+  function createTurnDomElement(t, act, resolvedWorkspaceId, opts = {}) {
+    const wrap = document.createElement("div");
+    return syncTurnDomElement(wrap, t, act, resolvedWorkspaceId, opts);
   }
 
   // [ZH] 原地会话流式执行注册表：在当前历史对话舞台内原地发送、实时渲染思维链与回复流，绝不关闭检视器或跳往空白原生聊天页
@@ -19267,6 +19636,7 @@
 
     let streamFlushRaf = 0;
     let latestDonePhase = "";
+    let lastAppliedPacketSig = "";
     const flushStreamDomNow = () => {
       streamFlushRaf = 0;
       const curStream = liveRefs.stream;
@@ -19290,38 +19660,40 @@
           curStream.querySelector(`.mhh-ti-turn[data-stream-req-id="${requestId}"]`) ||
           (liveRefs.assistantEl?.parentElement === curStream ? liveRefs.assistantEl : null);
         const wasNearBottom = curStream.scrollHeight - curStream.scrollTop - curStream.clientHeight < 140;
-        const oldCot = curEl?.querySelector(".mhh-ti-cot");
-        const userToggled = oldCot?.dataset.userToggled === "1";
-        const prevOpen = Boolean(oldCot && !oldCot.querySelector(".mhh-ti-cot-body")?.hidden);
-        const nextEl = createTurnDomElement(
-          assistantTurnObj,
-          liveRefs.act || act,
-          liveRefs.resolvedWorkspaceId || resolvedWorkspaceId,
-          {
-            isLatestTurn: true,
-            isLiveRunning: !isDoneNow,
-            turnIndex: Math.max(0, ((liveRefs.act || act)?.turns?.length || 1) - 1),
-            ...(userToggled
-              ? { forceExpanded: prevOpen }
-              : { forceExpanded: !isDoneNow || (!assistantTurnObj.body && assistantTurnObj.thoughts.length > 0) }),
-          }
-        );
-        nextEl.dataset.streamReqId = requestId;
-        if (userToggled) {
-          const repCot = nextEl.querySelector(".mhh-ti-cot");
-          if (repCot) repCot.dataset.userToggled = "1";
-        }
+        const turnOpts = {
+          isLatestTurn: true,
+          isLiveRunning: !isDoneNow,
+          turnIndex: Math.max(0, ((liveRefs.act || act)?.turns?.length || 1) - 1),
+          forceExpanded: !isDoneNow || (!assistantTurnObj.body && assistantTurnObj.thoughts.length > 0),
+          streamEl: curStream,
+          autoFollowStreamBottom: wasNearBottom,
+          preserveStreamScroll: !wasNearBottom,
+        };
         if (curEl && curEl.parentElement === curStream) {
-          replaceTurnElementPreservingScroll(curStream, nextEl, curEl, {
-            autoFollowStreamBottom: wasNearBottom,
-            isLiveFrontier: !isDoneNow,
-          });
-        } else if (liveRefs.liveHud && liveRefs.liveHud.parentElement === curStream) {
-          const prevSt = curStream.scrollTop;
-          curStream.insertBefore(nextEl, liveRefs.liveHud);
-          curStream.scrollTop = wasNearBottom ? curStream.scrollHeight : prevSt;
+          syncTurnDomElement(
+            curEl,
+            assistantTurnObj,
+            liveRefs.act || act,
+            liveRefs.resolvedWorkspaceId || resolvedWorkspaceId,
+            turnOpts
+          );
+          curEl.dataset.streamReqId = requestId;
+          liveRefs.assistantEl = curEl;
+        } else {
+          const nextEl = createTurnDomElement(
+            assistantTurnObj,
+            liveRefs.act || act,
+            liveRefs.resolvedWorkspaceId || resolvedWorkspaceId,
+            turnOpts
+          );
+          nextEl.dataset.streamReqId = requestId;
+          if (liveRefs.liveHud && liveRefs.liveHud.parentElement === curStream) {
+            const prevSt = curStream.scrollTop;
+            curStream.insertBefore(nextEl, liveRefs.liveHud);
+            curStream.scrollTop = wasNearBottom ? curStream.scrollHeight : prevSt;
+          }
+          liveRefs.assistantEl = nextEl;
         }
-        liveRefs.assistantEl = nextEl;
       }
     };
 
@@ -19333,6 +19705,7 @@
       finished: false,
       rebindDom(nextRefs) {
         liveRefs = { ...liveRefs, ...nextRefs };
+        lastAppliedPacketSig = "";
         setInspectorSendBtnState(liveRefs.sendBtn, !this.finished, liveRefs.stopBtn);
       },
       settleOrphaned() {
@@ -19375,6 +19748,11 @@
           assistantTurnObj.body = L("_(\u5df2\u505c\u6b62\u751f\u6210)_", "_(Generation stopped)_");
         }
         assistantTurnObj.isThinkingOnly = !isDone && !assistantTurnObj.body;
+        const nextPktSig = `${phase}::${assistantTurnObj.focus || ""}::${computeTurnRenderSignature(assistantTurnObj)}`;
+        if (!isDone && nextPktSig === lastAppliedPacketSig) {
+          return;
+        }
+        lastAppliedPacketSig = nextPktSig;
         if (isDone) {
           latestDonePhase = phase;
           if (streamFlushRaf) {
@@ -19495,6 +19873,7 @@
 
     let streamFlushRaf = 0;
     let latestDonePhase = "";
+    let lastAppliedPacketSig = "";
     const flushStreamDomNow = () => {
       streamFlushRaf = 0;
       const curStream = liveRefs.stream;
@@ -19518,44 +19897,48 @@
           curStream.querySelector(`.mhh-ti-turn[data-stream-req-id="${requestId}"]`) ||
           (liveRefs.assistantEl?.parentElement === curStream ? liveRefs.assistantEl : null);
         const wasNearBottom = curStream.scrollHeight - curStream.scrollTop - curStream.clientHeight < 140;
-        const oldCot = curEl?.querySelector(".mhh-ti-cot");
-        const userToggled = oldCot?.dataset.userToggled === "1";
-        const prevOpen = Boolean(oldCot && !oldCot.querySelector(".mhh-ti-cot-body")?.hidden);
-        const nextEl = createTurnDomElement(
-          assistantTurnObj,
-          liveRefs.act || act,
-          liveRefs.resolvedWorkspaceId || resolvedWorkspaceId,
-          {
-            isLatestTurn: true,
-            isLiveRunning: !isDoneNow,
-            turnIndex: Math.max(0, ((liveRefs.act || act)?.turns?.length || 1) - 1),
-            ...(userToggled
-              ? { forceExpanded: prevOpen }
-              : { forceExpanded: !isDoneNow || (!assistantTurnObj.body && assistantTurnObj.thoughts.length > 0) }),
+        const turnOpts = {
+          isLatestTurn: true,
+          isLiveRunning: !isDoneNow,
+          turnIndex: Math.max(0, ((liveRefs.act || act)?.turns?.length || 1) - 1),
+          forceExpanded: !isDoneNow || (!assistantTurnObj.body && assistantTurnObj.thoughts.length > 0),
+          streamEl: curStream,
+          autoFollowStreamBottom: wasNearBottom,
+          preserveStreamScroll: !wasNearBottom,
+        };
+        let mountedEl = curEl;
+        if (curEl && curEl.parentElement === curStream) {
+          syncTurnDomElement(
+            curEl,
+            assistantTurnObj,
+            liveRefs.act || act,
+            liveRefs.resolvedWorkspaceId || resolvedWorkspaceId,
+            turnOpts
+          );
+          curEl.dataset.streamReqId = requestId;
+          mountedEl = curEl;
+        } else {
+          const nextEl = createTurnDomElement(
+            assistantTurnObj,
+            liveRefs.act || act,
+            liveRefs.resolvedWorkspaceId || resolvedWorkspaceId,
+            turnOpts
+          );
+          nextEl.dataset.streamReqId = requestId;
+          if (liveRefs.liveHud && liveRefs.liveHud.parentElement === curStream) {
+            const prevSt = curStream.scrollTop;
+            curStream.insertBefore(nextEl, liveRefs.liveHud);
+            curStream.scrollTop = wasNearBottom ? curStream.scrollHeight : prevSt;
           }
-        );
-        nextEl.dataset.streamReqId = requestId;
-        if (latestDonePhase === "error") {
-          nextEl.dataset.turnTransientError = "1";
+          mountedEl = nextEl;
+        }
+        if (latestDonePhase === "error" && mountedEl) {
+          mountedEl.dataset.turnTransientError = "1";
           const curUserEl =
             curStream.querySelector(`.mhh-ti-turn[data-stream-user-req-id="${requestId}"]`) || liveRefs.userEl;
           if (curUserEl) curUserEl.dataset.turnTransientError = "1";
         }
-        if (userToggled) {
-          const repCot = nextEl.querySelector(".mhh-ti-cot");
-          if (repCot) repCot.dataset.userToggled = "1";
-        }
-        if (curEl && curEl.parentElement === curStream) {
-          replaceTurnElementPreservingScroll(curStream, nextEl, curEl, {
-            autoFollowStreamBottom: wasNearBottom,
-            isLiveFrontier: !isDoneNow,
-          });
-        } else if (liveRefs.liveHud && liveRefs.liveHud.parentElement === curStream) {
-          const prevSt = curStream.scrollTop;
-          curStream.insertBefore(nextEl, liveRefs.liveHud);
-          curStream.scrollTop = wasNearBottom ? curStream.scrollHeight : prevSt;
-        }
-        liveRefs.assistantEl = nextEl;
+        liveRefs.assistantEl = mountedEl;
       }
     };
 
@@ -19568,6 +19951,7 @@
       finished: false,
       rebindDom(nextRefs) {
         liveRefs = { ...liveRefs, ...nextRefs };
+        lastAppliedPacketSig = "";
         setInspectorSendBtnState(liveRefs.sendBtn, !this.finished, liveRefs.stopBtn);
       },
       settleOrphaned() {
@@ -19623,6 +20007,11 @@
           assistantTurnObj.body = L("_(\u5df2\u505c\u6b62\u751f\u6210)_", "_(Generation stopped)_");
         }
         assistantTurnObj.isThinkingOnly = !isDone && !assistantTurnObj.body;
+        const nextPktSig = `${phase}::${assistantTurnObj.focus || ""}::${computeTurnRenderSignature(assistantTurnObj)}`;
+        if (!isDone && nextPktSig === lastAppliedPacketSig) {
+          return;
+        }
+        lastAppliedPacketSig = nextPktSig;
 
         if (isDone) {
           latestDonePhase = phase;
@@ -20770,14 +21159,18 @@
         : br && folderName && br.toLowerCase() !== folderName.toLowerCase()
           ? `${folderName} \u00b7 ${br}`
           : br || folderName;
-      worktreeTopBtn.replaceChildren();
-      worktreeTopBtn.insertAdjacentHTML("beforeend", buildWorktreeBranchSvg());
-      const wtSpan = document.createElement("span");
-      wtSpan.textContent = pillText;
-      const wtCaret = document.createElement("span");
-      wtCaret.className = "mhh-ti-quiet-caret";
-      wtCaret.textContent = "\u25be";
-      worktreeTopBtn.append(wtSpan, wtCaret);
+      const wtSig = `${curPath}::${pillText}::${isLinkedWt ? 1 : 0}`;
+      if (worktreeTopBtn.dataset.renderSig !== wtSig) {
+        worktreeTopBtn.dataset.renderSig = wtSig;
+        worktreeTopBtn.replaceChildren();
+        worktreeTopBtn.insertAdjacentHTML("beforeend", buildWorktreeBranchSvg());
+        const wtSpan = document.createElement("span");
+        wtSpan.textContent = pillText;
+        const wtCaret = document.createElement("span");
+        wtCaret.className = "mhh-ti-quiet-caret";
+        wtCaret.textContent = "\u25be";
+        worktreeTopBtn.append(wtSpan, wtCaret);
+      }
       worktreeTopBtn.title = curPath
         ? L(
             `\u5f53\u524d\u5de5\u4f5c\u6811: ${pillText}\n${curPath}\n\u70b9\u51fb\u5207\u6362\u6216\u65b0\u5efa Git Worktree`,
@@ -20873,14 +21266,18 @@
         : composerExecutionTarget === "cloud"
           ? L("\u4e91\u7aef", "Cloud")
           : L("\u672c\u5730", "Local");
-      quietRuntimeBtn.replaceChildren();
-      quietRuntimeBtn.insertAdjacentHTML("beforeend", buildQuietRuntimeTargetSvg(isCloudOrRemote));
-      const rtSpan = document.createElement("span");
-      rtSpan.textContent = runtimeLbl;
-      const rtCaret = document.createElement("span");
-      rtCaret.className = "mhh-ti-quiet-caret";
-      rtCaret.textContent = "\u25be";
-      quietRuntimeBtn.append(rtSpan, rtCaret);
+      const rtSig = `${isCloudOrRemote ? 1 : 0}::${runtimeLbl}`;
+      if (quietRuntimeBtn.dataset.renderSig !== rtSig) {
+        quietRuntimeBtn.dataset.renderSig = rtSig;
+        quietRuntimeBtn.replaceChildren();
+        quietRuntimeBtn.insertAdjacentHTML("beforeend", buildQuietRuntimeTargetSvg(isCloudOrRemote));
+        const rtSpan = document.createElement("span");
+        rtSpan.textContent = runtimeLbl;
+        const rtCaret = document.createElement("span");
+        rtCaret.className = "mhh-ti-quiet-caret";
+        rtCaret.textContent = "\u25be";
+        quietRuntimeBtn.append(rtSpan, rtCaret);
+      }
       quietRuntimeBtn.title = isCloudOrRemote
         ? L(
             `\u6267\u884c\u73af\u5883: ${runtimeLbl}${cachedOrcaCloudEmail ? ` (${cachedOrcaCloudEmail})` : ""} \u00b7 \u70b9\u51fb\u5207\u6362\u672c\u5730 / \u4e91\u7aef\u4e3b\u673a`,
@@ -20964,14 +21361,17 @@
           : composerPermissionMode === "workspace-auto"
             ? L("\u5de5\u4f5c\u533a\u81ea\u52a8", "Auto Edit")
             : L("\u5b8c\u5168\u6743\u9650", "Full Access");
-      quietPermBtn.replaceChildren();
-      quietPermBtn.insertAdjacentHTML("beforeend", buildQuietPermissionShieldSvg());
-      const pmSpan = document.createElement("span");
-      pmSpan.textContent = permLabel;
-      const pmCaret = document.createElement("span");
-      pmCaret.className = "mhh-ti-quiet-caret";
-      pmCaret.textContent = "\u25be";
-      quietPermBtn.append(pmSpan, pmCaret);
+      if (quietPermBtn.dataset.renderSig !== permLabel) {
+        quietPermBtn.dataset.renderSig = permLabel;
+        quietPermBtn.replaceChildren();
+        quietPermBtn.insertAdjacentHTML("beforeend", buildQuietPermissionShieldSvg());
+        const pmSpan = document.createElement("span");
+        pmSpan.textContent = permLabel;
+        const pmCaret = document.createElement("span");
+        pmCaret.className = "mhh-ti-quiet-caret";
+        pmCaret.textContent = "\u25be";
+        quietPermBtn.append(pmSpan, pmCaret);
+      }
       quietPermBtn.title = L(
         `\u6267\u884c\u6743\u9650: ${permLabel} \u00b7 \u540c\u6b65\u63a7\u5236 Antigravity / Codex / Claude CLI \u6c99\u7bb1\u4e0e Orca \u6743\u9650`,
         `Permissions: ${permLabel} \u00b7 Controls Antigravity, Codex & Claude CLI sandbox + Orca permissions`
@@ -21016,11 +21416,14 @@
       const curProjPath = resolveEffectiveSessionProjectPath(sessKey, activeInspectedConversation || act);
       const folderOrSemanticName = deriveSessionFilesDisplayLabel(list, curProjPath);
       quietFilesBtn.hidden = !folderOrSemanticName;
-      quietFilesBtn.replaceChildren();
-      quietFilesBtn.insertAdjacentHTML("beforeend", buildQuietMonoFolderSvg());
-      const folderLblSpan = document.createElement("span");
-      folderLblSpan.textContent = folderOrSemanticName;
-      quietFilesBtn.appendChild(folderLblSpan);
+      if (quietFilesBtn.dataset.renderSig !== folderOrSemanticName) {
+        quietFilesBtn.dataset.renderSig = folderOrSemanticName;
+        quietFilesBtn.replaceChildren();
+        quietFilesBtn.insertAdjacentHTML("beforeend", buildQuietMonoFolderSvg());
+        const folderLblSpan = document.createElement("span");
+        folderLblSpan.textContent = folderOrSemanticName;
+        quietFilesBtn.appendChild(folderLblSpan);
+      }
       quietFilesBtn.title = L(
         `${folderOrSemanticName} \u00b7 \u5728\u53f3\u4fa7\u8d44\u6e90\u7ba1\u7406\u5668\u4e2d\u67e5\u770b\u9879\u76ee\u4e0e\u4f1a\u8bdd\u6587\u4ef6`,
         `${folderOrSemanticName} \u00b7 Open project & session files in Right-Sidebar Explorer`
@@ -21462,8 +21865,11 @@
 
       const hasOtherConcurrent = allConcurrentRecords.some((r) => r.key !== sessKey);
       if (!hasOtherConcurrent) {
-        concurrentBar.hidden = true;
-        concurrentBar.replaceChildren();
+        if (!concurrentBar.hidden || concurrentBar.dataset.renderSig !== "hidden") {
+          concurrentBar.hidden = true;
+          concurrentBar.dataset.renderSig = "hidden";
+          concurrentBar.replaceChildren();
+        }
       } else {
         // 若当前查看的会话处于静息态，也将其作为首个当前标签固定展示，便于在运行态与静息态会话间来回对照切换
         if (!seenConcKeys.has(sessKey)) {
@@ -21484,62 +21890,78 @@
         } else {
           allConcurrentRecords.sort((a, b) => Number(b.key === sessKey) - Number(a.key === sessKey));
         }
+        const visibleConc = allConcurrentRecords.slice(0, 8);
+        const concSig = `${sessKey}::${isOrcaZh() ? "zh" : "en"}::${visibleConc
+          .map((r) => `${r.key}:${r.session.harness}:${r.session.title || r.session.id}:${r.isRunning ? 1 : 0}:${r.qCount}`)
+          .join("|")}`;
         concurrentBar.hidden = false;
-        concurrentBar.replaceChildren();
-        const activeRunTotal = allConcurrentRecords.filter((x) => x.isRunning || x.qCount > 0).length;
-        const lbl = document.createElement("span");
-        lbl.className = "mhh-ti-conc-label";
-        lbl.textContent = `\u26a1 ${activeRunTotal} ${L("\u5e76\u53d1\u4f1a\u8bdd", "Concurrent")}`;
-        concurrentBar.appendChild(lbl);
+        if (concurrentBar.dataset.renderSig !== concSig) {
+          concurrentBar.dataset.renderSig = concSig;
+          concurrentBar.replaceChildren();
+          const activeRunTotal = allConcurrentRecords.filter((x) => x.isRunning || x.qCount > 0).length;
+          const lbl = document.createElement("span");
+          lbl.className = "mhh-ti-conc-label";
+          lbl.textContent = `\u26a1 ${activeRunTotal} ${L("\u5e76\u53d1\u4f1a\u8bdd", "Concurrent")}`;
+          concurrentBar.appendChild(lbl);
 
-        for (const rec of allConcurrentRecords.slice(0, 8)) {
-          const tab = document.createElement("button");
-          tab.type = "button";
-          tab.className = `mhh-ti-conc-tab${rec.key === sessKey ? " is-current" : ""}`;
-          tab.dataset.concurrentSessionKey = rec.key;
-          if (rec.isRunning) {
-            const dot = document.createElement("span");
-            dot.className = "mhh-breath-dot";
-            dot.style.width = "5.5px";
-            dot.style.height = "5.5px";
-            tab.appendChild(dot);
+          for (const rec of visibleConc) {
+            const tab = document.createElement("button");
+            tab.type = "button";
+            tab.className = `mhh-ti-conc-tab${rec.key === sessKey ? " is-current" : ""}`;
+            tab.dataset.concurrentSessionKey = rec.key;
+            if (rec.isRunning) {
+              tab.appendChild(createSyncedBreathDot(5.5));
+            }
+            const ic = document.createElement("span");
+            ic.className = "mhh-oem-wrap";
+            ic.innerHTML = buildOemBrandSvg(rec.session.harness);
+            const tSpan = document.createElement("span");
+            tSpan.className = "mhh-ti-conc-title";
+            tSpan.textContent = rec.session.title || rec.session.id;
+            tab.append(ic, tSpan);
+            if (rec.qCount > 0) {
+              const mSpan = document.createElement("span");
+              mSpan.className = "mhh-ti-conc-meta";
+              mSpan.textContent = `+${rec.qCount}`;
+              tab.appendChild(mSpan);
+            }
+            tab.title = [
+              rec.session.title || rec.session.id,
+              rec.projName || "",
+              rec.isRunning ? L("\u8fd0\u884c\u4e2d", "Running") : L("\u5f53\u524d\u89c6\u56fe", "Viewing"),
+            ]
+              .filter(Boolean)
+              .join(" \u00b7 ");
+            tab.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              if (rec.key === sessKey) return;
+              openSessionInStageByRecord(rec.session, rec.projPath);
+            });
+            concurrentBar.appendChild(tab);
           }
-          const ic = document.createElement("span");
-          ic.className = "mhh-oem-wrap";
-          ic.innerHTML = buildOemBrandSvg(rec.session.harness);
-          const tSpan = document.createElement("span");
-          tSpan.className = "mhh-ti-conc-title";
-          tSpan.textContent = rec.session.title || rec.session.id;
-          tab.append(ic, tSpan);
-          if (rec.qCount > 0) {
-            const mSpan = document.createElement("span");
-            mSpan.className = "mhh-ti-conc-meta";
-            mSpan.textContent = `+${rec.qCount}`;
-            tab.appendChild(mSpan);
-          }
-          tab.title = [
-            rec.session.title || rec.session.id,
-            rec.projName || "",
-            rec.isRunning ? L("\u8fd0\u884c\u4e2d", "Running") : L("\u5f53\u524d\u89c6\u56fe", "Viewing"),
-          ]
-            .filter(Boolean)
-            .join(" \u00b7 ");
-          tab.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            if (rec.key === sessKey) return;
-            openSessionInStageByRecord(rec.session, rec.projPath);
-          });
-          concurrentBar.appendChild(tab);
         }
       }
 
       // B) 会话消息流时间线内联待发轮次卡片（紧接在当前活跃思维链与回复正下方，直观展现后续消息排布顺序）
       const wasNearBottomForQueue = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 140;
+      const queueSig =
+        qItems.length === 0
+          ? "empty"
+          : `${isOrcaZh() ? "zh" : "en"}::${qItems
+              .map(
+                (it) =>
+                  `${it.id}:${it.status}:${it.targetHarness || ""}:${(it.attachments || []).length}:${it.displayPrompt || it.prompt || ""}`
+              )
+              .join("|")}`;
       if (qItems.length === 0) {
-        inlineQueueEl.hidden = true;
-        inlineQueueEl.replaceChildren();
-      } else {
+        if (!inlineQueueEl.hidden || inlineQueueEl.dataset.renderSig !== "empty") {
+          inlineQueueEl.hidden = true;
+          inlineQueueEl.dataset.renderSig = "empty";
+          inlineQueueEl.replaceChildren();
+        }
+      } else if (inlineQueueEl.dataset.renderSig !== queueSig) {
         inlineQueueEl.hidden = false;
+        inlineQueueEl.dataset.renderSig = queueSig;
         inlineQueueEl.replaceChildren();
 
         const iqHdr = document.createElement("div");
@@ -21783,12 +22205,26 @@
       const runningSubagents = subagents.filter((x) => x && x.status === "running");
 
       if (finishedRecentForks.length === 0 && runningSubagents.length === 0) {
-        demandDeck.hidden = true;
-        demandDeck.replaceChildren();
+        if (!demandDeck.hidden || demandDeck.dataset.renderSig !== "hidden") {
+          demandDeck.hidden = true;
+          demandDeck.dataset.renderSig = "hidden";
+          demandDeck.replaceChildren();
+        }
         return;
       }
 
+      const subExpanded = expandedSubagentSessionKeys.has(sessKey);
+      const deckSig = `${isOrcaZh() ? "zh" : "en"}::${subExpanded ? 1 : 0}::${finishedRecentForks
+        .slice(0, 2)
+        .map((s) => `${s.harness}:${s.id}:${s.title}`)
+        .join("|")}::${runningSubagents
+        .map((sa) => `${sa.role || sa.name || ""}:${sa.typeName || ""}:${sa.status || ""}`)
+        .join("|")}`;
       demandDeck.hidden = false;
+      if (demandDeck.dataset.renderSig === deckSig) {
+        return;
+      }
+      demandDeck.dataset.renderSig = deckSig;
       demandDeck.replaceChildren();
 
       for (const sib of finishedRecentForks.slice(0, 2)) {
@@ -21817,7 +22253,6 @@
       }
 
       if (runningSubagents.length > 0) {
-        const subExpanded = expandedSubagentSessionKeys.has(sessKey);
         const subHdr = document.createElement("div");
         subHdr.className = "mhh-tdo-subagent-hdr";
         subHdr.style.cursor = "pointer";
@@ -21830,10 +22265,7 @@
           .slice(0, 3)
           .map(([rName, cnt]) => (cnt > 1 ? `${rName} \u00d7${cnt}` : rName))
           .join(" \u00b7 ");
-        const subDot = document.createElement("span");
-        subDot.className = "mhh-breath-dot";
-        subDot.style.width = "5px";
-        subDot.style.height = "5px";
+        const subDot = createSyncedBreathDot(5);
         const subTxt = document.createElement("span");
         subTxt.className = "mhh-tdo-text";
         subTxt.textContent = `${subExpanded ? "\u25be" : "\u25b8"} \u21b3 ${runningSubagents.length} ${L("\u4e2a\u5b50\u4ee3\u7406\u5e76\u884c\u4e2d", "active subagent(s)")} \u00b7 ${rolesPreview}`;
@@ -22311,8 +22743,20 @@
       const userToggleMap = new Map();
       const prevSeenKeys = new Set();
       const keyedPool = new Map();
+      const unclaimedEls = new Set();
+      const removeFromKeyedPool = (targetEl) => {
+        if (!targetEl) return;
+        unclaimedEls.delete(targetEl);
+        const k = targetEl.dataset.turnKey || "";
+        const b = k ? keyedPool.get(k) : null;
+        if (b) {
+          const idx = b.indexOf(targetEl);
+          if (idx >= 0) b.splice(idx, 1);
+        }
+      };
       for (const el of existingEls) {
         if (el.dataset.turnTransientError === "1") continue;
+        unclaimedEls.add(el);
         const key = el.dataset.turnKey || "";
         if (key) {
           prevSeenKeys.add(key);
@@ -22320,22 +22764,48 @@
           keyedPool.get(key).push(el);
         }
         const oldCot = el.querySelector(".mhh-ti-cot");
-        if (key && oldCot?.dataset.userToggled === "1") {
-          userToggleMap.set(key, Boolean(!oldCot.querySelector(".mhh-ti-cot-body")?.hidden));
+        if (oldCot?.dataset.userToggled === "1") {
+          const isCotOpen = Boolean(!oldCot.querySelector(".mhh-ti-cot-body")?.hidden);
+          if (key) userToggleMap.set(key, isCotOpen);
+          userToggleMap.set(el, isCotOpen);
         }
       }
 
       const desiredEls = [];
       for (let i = 0; i < freshTurns.length; i += 1) {
         const turnData = freshTurns[i];
+        const isUserTurn = turnData.role === "user";
         const isLatest = i === freshTurns.length - 1;
         const wantLiveFrontier = Boolean(
-          turnData.role !== "user" && isLatest && (freshLiveRunning || turnData.isThinkingOnly)
+          !isUserTurn && isLatest && (freshLiveRunning || turnData.isThinkingOnly)
         );
         const wantSig = computeTurnRenderSignature(turnData);
         const turnKey = computeTurnIdentityKey(turnData, i);
         const bucket = keyedPool.get(turnKey);
-        const matchedEl = bucket && bucket.length > 0 ? bucket.shift() : null;
+        let matchedEl = bucket && bucket.length > 0 ? bucket.shift() : null;
+        if (matchedEl) {
+          unclaimedEls.delete(matchedEl);
+        } else {
+          // 当流式回复前 96 字符持续增长或由 thinking-frontier 过渡至正文时，turnKey 会变化；优先认领同槽位同角色既有 DOM 节点做零卸载原地更新！
+          const slotEl = existingEls[i];
+          if (
+            slotEl &&
+            unclaimedEls.has(slotEl) &&
+            slotEl.classList.contains(isUserTurn ? "is-user" : "is-assistant")
+          ) {
+            matchedEl = slotEl;
+            removeFromKeyedPool(slotEl);
+          } else if (isLatest && !isUserTurn) {
+            for (let j = existingEls.length - 1; j >= 0; j -= 1) {
+              const cand = existingEls[j];
+              if (unclaimedEls.has(cand) && cand.classList.contains("is-assistant")) {
+                matchedEl = cand;
+                removeFromKeyedPool(cand);
+                break;
+              }
+            }
+          }
+        }
 
         if (
           matchedEl &&
@@ -22346,31 +22816,43 @@
           continue;
         }
 
-        const hasUserToggle = userToggleMap.has(turnKey);
-        const forcedOpenState = hasUserToggle ? userToggleMap.get(turnKey) : undefined;
-        const nextEl = createTurnDomElement(turnData, fresh, resolvedWorkspaceId, {
+        const hasUserToggle = userToggleMap.has(turnKey) || (matchedEl && userToggleMap.has(matchedEl));
+        const forcedOpenState = userToggleMap.has(turnKey)
+          ? userToggleMap.get(turnKey)
+          : matchedEl && userToggleMap.has(matchedEl)
+            ? userToggleMap.get(matchedEl)
+            : undefined;
+        const turnOpts = {
           isLatestTurn: isLatest,
           isLiveRunning: freshLiveRunning,
           turnIndex: i,
           ...(hasUserToggle ? { forceExpanded: forcedOpenState } : {}),
-        });
+        };
+
+        const wasLiveFrontierEl = matchedEl?.dataset?.turnLiveFrontier === "1";
+        let targetEl = matchedEl;
+        if (matchedEl && matchedEl.parentNode === stream) {
+          syncTurnDomElement(matchedEl, turnData, fresh, resolvedWorkspaceId, {
+            ...turnOpts,
+            streamEl: stream,
+            autoFollowStreamBottom: wasNearBottom,
+            preserveStreamScroll: !wasNearBottom,
+          });
+          targetEl = matchedEl;
+        } else {
+          targetEl = createTurnDomElement(turnData, fresh, resolvedWorkspaceId, turnOpts);
+        }
         if (hasUserToggle) {
-          const repCot = nextEl.querySelector(".mhh-ti-cot");
+          const repCot = targetEl.querySelector(".mhh-ti-cot");
           if (repCot) repCot.dataset.userToggled = "1";
         }
-        if (matchedEl && matchedEl.parentNode === stream) {
-          replaceTurnElementPreservingScroll(stream, nextEl, matchedEl, {
-            autoFollowStreamBottom: wasNearBottom,
-            isLiveFrontier: wantLiveFrontier,
-          });
-        }
-        desiredEls.push(nextEl);
+        desiredEls.push(targetEl);
 
         if (
           isLatest &&
           !freshLiveRunning &&
           !turnData.isThinkingOnly &&
-          !prevSeenKeys.has(turnKey) &&
+          ((!prevSeenKeys.has(turnKey) && !matchedEl) || wasLiveFrontierEl) &&
           turnData?.role !== "user" &&
           turnData?.body
         ) {
@@ -22378,14 +22860,9 @@
         }
       }
 
-      for (const leftoverList of keyedPool.values()) {
-        for (const staleEl of leftoverList) {
+      for (const staleEl of unclaimedEls) {
+        if (!desiredEls.includes(staleEl)) {
           staleEl.remove();
-        }
-      }
-      for (const el of existingEls) {
-        if (!el.dataset.turnKey && el.dataset.turnTransientError !== "1" && !desiredEls.includes(el)) {
-          el.remove();
         }
       }
 
@@ -24462,6 +24939,10 @@
       if (forceRender || !initialMetaHydrated || nextSig !== lastMetaRenderSig || !unifiedTree.childElementCount) {
         if (!forceRender && initialMetaHydrated && Date.now() < sidebarPointerPressedUntil) {
           deferredSidebarRenderWhilePressed = true;
+        } else if (!forceRender && initialMetaHydrated && isPointerOverUnifiedTree && unifiedTree.childElementCount > 0) {
+          lastMetaRenderSig = nextSig;
+          deferredSidebarRenderWhileHovered = true;
+          patchHoveredUnifiedSidebarIndicatorsInPlace();
         } else {
           lastMetaRenderSig = nextSig;
           if (forceRender || !initialMetaHydrated || !unifiedTree.childElementCount) {
@@ -24475,7 +24956,12 @@
           } else if (!scheduledTreeRaf) {
             scheduledTreeRaf = window.requestAnimationFrame(() => {
               scheduledTreeRaf = 0;
-              renderUnifiedSidebarTree();
+              if (isPointerOverUnifiedTree && unifiedTree.childElementCount > 0) {
+                deferredSidebarRenderWhileHovered = true;
+                patchHoveredUnifiedSidebarIndicatorsInPlace();
+              } else {
+                renderUnifiedSidebarTree();
+              }
               filterInternalSubagentRows();
             });
           }
