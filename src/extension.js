@@ -576,7 +576,12 @@ function activate(context) {
       return;
     }
     lastHandledPaperSignalId = sig.id;
-    void bridge.openPapersWithCodeInCenter?.(sig.papersWithCodeUrl, { preserveFocus: true });
+    if (sig.isPaper !== false) {
+      void bridge.openPapersWithCodeInCenter?.(sig.pwcChatUrl || sig.papersWithCodeUrl, {
+        preserveFocus: true,
+        beside: true,
+      });
+    }
   };
 
   // 启动时自动聚焦挂载在原生 Explorer 栏内的 Agent Sessions 视图，使无文件夹窗口与常规项目窗口都直接在 Explorer 中呈现完整多模型会话树

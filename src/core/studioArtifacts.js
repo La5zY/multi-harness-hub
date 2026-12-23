@@ -133,10 +133,12 @@ async function resolveHubMentionUri(
     }
   }
 
-  // 1a. Papers with Code 论文导读句柄（`@paper:<标题 / arXiv ID / 本地 PDF 路径>`），同步唤醒 VS Code 与 Orca 中央工作区打开 `https://paperswithcode.co`
+  // 1a. Papers with Code 论文导读句柄（`@paper:<标题 / arXiv ID / 本地 PDF 路径>`），同步唤醒右侧边栏/分栏 `https://paperswithcode.co` 原生工作台并自动填入导读提示词
   if (["paper", "pwc", "paperswithcode"].includes(kind)) {
     const {
+      extractArxivId,
       cleanPaperStemFromPath,
+      buildPwcNativeChatPrompt,
       buildPapersWithCodeUrl,
       buildPaperGuidedStudyPrompt,
       writePaperDeepReadSignal,
@@ -155,7 +157,20 @@ async function resolveHubMentionUri(
       title = path.basename(maybePath);
       query = cleanPaperStemFromPath(maybePath);
     }
-    const papersWithCodeUrl = buildPapersWithCodeUrl({ query, title });
+    const arxivId = extractArxivId(rawTarget) || extractArxivId(query);
+    const pwcChatPrompt = buildPwcNativeChatPrompt({
+      title,
+      arxivId,
+    });
+    const papersWithCodeUrl = buildPapersWithCodeUrl({ query, title, arxivId, mode: "paper" });
+    const pwcChatUrl = buildPapersWithCodeUrl({
+      query,
+      title,
+      arxivId,
+      mode: "chat",
+      prompt: pwcChatPrompt,
+    });
+    const pwcPdfUrl = arxivId ? buildPapersWithCodeUrl({ arxivId, mode: "pdf" }) : "";
     const guidedPrompt = buildPaperGuidedStudyPrompt({
       title,
       query,
@@ -163,19 +178,29 @@ async function resolveHubMentionUri(
       papersWithCodeUrl,
     });
     const signal = writePaperDeepReadSignal(baseHome, {
+      isPaper: true,
+      arxivId,
+      routeId: arxivId,
       title,
       query,
       attachmentPaths,
       papersWithCodeUrl,
+      pwcChatUrl,
+      pwcPdfUrl,
+      pwcChatPrompt,
       prompt: guidedPrompt,
       autoSend: false,
     });
     return {
       ok: true,
       kind: "paper",
+      arxivId,
       title,
       query,
       papersWithCodeUrl,
+      pwcChatUrl,
+      pwcPdfUrl,
+      pwcChatPrompt,
       attachmentPaths,
       guidedPrompt,
       signalId: signal.id,

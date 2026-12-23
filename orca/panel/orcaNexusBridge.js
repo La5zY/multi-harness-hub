@@ -63,6 +63,14 @@
       colBtn.title = colTip;
       colBtn.setAttribute("aria-label", colTip);
     }
+    const pwcNativeBtn = document.getElementById("openPwcNativeBtn");
+    if (pwcNativeBtn) {
+      const pwcTip = zh
+        ? "\u5207\u6362\u81f3 Papers with Code \u539f\u751f\u4fa7\u680f\u5de5\u4f5c\u53f0"
+        : "Switch to Native Papers with Code Sidebar";
+      pwcNativeBtn.title = pwcTip;
+      pwcNativeBtn.setAttribute("aria-label", pwcTip);
+    }
     const catMap = {
       all: zh ? "\u7cbe\u9009" : "Top",
       research: zh ? "\u8bba\u6587" : "Papers",
@@ -1404,6 +1412,28 @@
   if (SURFACE !== "nexus" || !window.parent || window.parent === window) {
     const collapseBtn = document.getElementById("collapseBriefingBtn");
     if (collapseBtn) collapseBtn.hidden = true;
+    const pwcBtn = document.getElementById("openPwcNativeBtn");
+    if (pwcBtn) pwcBtn.hidden = true;
+  } else {
+    const pwcBtn = document.getElementById("openPwcNativeBtn");
+    if (pwcBtn) {
+      pwcBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        try {
+          if (window.__MHH_PARENT_TOKEN__) {
+            window.parent.postMessage(
+              {
+                type: "mhh:switchVaultSurface",
+                surface: "pwc",
+                token: window.__MHH_PARENT_TOKEN__,
+              },
+              "*"
+            );
+          }
+        } catch {}
+      });
+    }
   }
   try {
     if (new URLSearchParams(window.location.search || "").get("embed") === "unified") {

@@ -16,7 +16,10 @@ const { projectTaskBoardForNexus } = require("../core/taskBoardProjection");
 const { readHubConfig } = require("./workspaceBridge");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const {
+  extractArxivId,
   isAcademicPaperItem,
+  buildPwcNativeChatPrompt,
+  buildPapersWithCodeUrl,
   queryPapersWithCodeDossier,
   buildPaperGuidedStudyPrompt,
   buildArticleGuidedSummaryPrompt,
@@ -257,6 +260,27 @@ class NexusDashboardController {
                   excerpt: excerpt && excerpt.length > Math.max(120, summary.length) ? excerpt : "",
                   preferZh: Boolean(msg.preferZh),
                 });
+
+            if (isPaper && this._bridge && typeof this._bridge.openPapersWithCodeInCenter === "function") {
+              const effTitle = String(dossier?.officialTitle || title).trim();
+              const resolvedArxiv = String(dossier?.arxivId || extractArxivId(arxivUrl) || extractArxivId(url) || "").trim();
+              const pwcChatPrompt = buildPwcNativeChatPrompt({
+                title: effTitle,
+                query: String(msg.query || title),
+                arxivId: resolvedArxiv,
+                sourceUrl: url,
+                githubRepo: dossier?.githubRepo || githubRepo,
+                preferZh: Boolean(msg.preferZh),
+              });
+              const pwcChatUrl = buildPapersWithCodeUrl({
+                query: String(msg.query || title),
+                title: effTitle,
+                arxivId: resolvedArxiv,
+                mode: "chat",
+                pwcChatPrompt,
+              });
+              void this._bridge.openPapersWithCodeInCenter(pwcChatUrl, { preserveFocus: true, beside: true }).catch(() => {});
+            }
 
             return this._registry.sendPrompt(targetHarness, vscode, this._bridge, {
               prompt,

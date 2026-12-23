@@ -1298,6 +1298,51 @@ async function startEmbeddedOrcaPrism({
         }
         return;
       }
+      if (kind === "base64") {
+        const maxUploadBytes = 16 * 1024 * 1024;
+        const fSize = Number(st.size) || 0;
+        if (fSize <= 0 || fSize > maxUploadBytes) {
+          res.writeHead(413, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "File exceeds 16MB upload limit", size: fSize }));
+          return;
+        }
+        const uploadMimeMap = {
+          pdf: "application/pdf",
+          tex: "application/x-tex",
+          bib: "application/x-bibtex",
+          md: "text/markdown",
+          txt: "text/plain",
+          csv: "text/csv",
+          tsv: "text/tab-separated-values",
+          json: "application/json",
+          py: "text/x-python",
+          ipynb: "application/x-ipynb+json",
+          yaml: "application/yaml",
+          yml: "application/yaml",
+          png: "image/png",
+          jpg: "image/jpeg",
+          jpeg: "image/jpeg",
+          webp: "image/webp",
+        };
+        try {
+          const bytes = fs.readFileSync(realPath);
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              name: path.basename(realPath),
+              ext,
+              size: bytes.length,
+              mimeType: uploadMimeMap[ext] || "application/octet-stream",
+              base64: bytes.toString("base64"),
+            })
+          );
+        } catch (err) {
+          res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+        }
+        return;
+      }
       res.writeHead(400).end("Unsupported kind");
       return;
     }

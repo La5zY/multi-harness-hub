@@ -3802,9 +3802,17 @@ test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Work
   assert.equal(pwcIntent.matched, true);
   assert.equal(pwcIntent.strongIntent, true);
   assert.equal(pwcIntent.arxivId, "2510.03215");
-  const pwcUrl = buildPapersWithCodeUrl({ query: pwcIntent.query });
-  assert.match(pwcUrl, /^https:\/\/paperswithcode\.co\/search\?/);
-  assert.match(pwcUrl, /2510\.03215/);
+  const pwcUrl = buildPapersWithCodeUrl({ query: pwcIntent.query, arxivId: pwcIntent.arxivId, mode: "paper" });
+  assert.equal(pwcUrl, "https://paperswithcode.co/papers/2510.03215");
+  const pwcChatUrl = buildPapersWithCodeUrl({
+    query: pwcIntent.query,
+    arxivId: pwcIntent.arxivId,
+    mode: "chat",
+    prompt: "带我精读 @2510.03215",
+  });
+  assert.match(pwcChatUrl, /^https:\/\/paperswithcode\.co\/chat\?q=/);
+  const pwcPdfUrl = buildPapersWithCodeUrl({ arxivId: pwcIntent.arxivId, mode: "pdf" });
+  assert.equal(pwcPdfUrl, "https://paperswithcode.co/pdf/2510.03215");
   const pwcPrompt = buildPaperGuidedStudyPrompt({
     title: "Cache-To-Cache",
     query: pwcIntent.query,
@@ -3812,7 +3820,7 @@ test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Work
     attachmentPaths: ["/tmp/2510.03215v2.pdf"],
     papersWithCodeUrl: pwcUrl,
   });
-  assert.match(pwcPrompt, /https:\/\/paperswithcode\.co/);
+  assert.match(pwcPrompt, /https:\/\/paperswithcode\.co\/papers\/2510\.03215/);
   assert.match(pwcPrompt, /@\/tmp\/2510\.03215v2\.pdf/);
 
   const tmpPwcHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-pwc-sig-"));
@@ -3820,11 +3828,14 @@ test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Work
     const resolvedPaper = await resolveHubMentionUri("@paper:2510.03215", { baseHome: tmpPwcHome });
     assert.equal(resolvedPaper.ok, true);
     assert.equal(resolvedPaper.kind, "paper");
-    assert.match(resolvedPaper.papersWithCodeUrl, /^https:\/\/paperswithcode\.co\/search\?.*2510\.03215/);
+    assert.equal(resolvedPaper.papersWithCodeUrl, "https://paperswithcode.co/papers/2510.03215");
+    assert.match(resolvedPaper.pwcChatUrl, /^https:\/\/paperswithcode\.co\/chat\?q=.*2510\.03215/);
+    assert.equal(resolvedPaper.pwcPdfUrl, "https://paperswithcode.co/pdf/2510.03215");
     const sig = readPaperDeepReadSignal(tmpPwcHome);
     assert.equal(sig?.papersWithCodeUrl, resolvedPaper.papersWithCodeUrl);
+    assert.equal(sig?.pwcChatUrl, resolvedPaper.pwcChatUrl);
     writePaperDeepReadSignal(tmpPwcHome, { query: "Attention Is All You Need" });
-    assert.match(readPaperDeepReadSignal(tmpPwcHome)?.papersWithCodeUrl || "", /Attention/);
+    assert.match(readPaperDeepReadSignal(tmpPwcHome)?.papersWithCodeUrl || "", /https:\/\/paperswithcode\.co\/papers\?q=Attention/);
   } finally {
     fs.rmSync(tmpPwcHome, { recursive: true, force: true });
   }
@@ -5161,27 +5172,32 @@ test("v2.8.6 global code review: image-only user turns, Rust depth>7 sibling sea
     title: "DeepSeek-R1",
     arxivUrl: "https://arxiv.org/abs/2501.12948",
     fetchTextFn: async (u) => {
-      if (u.includes("paperswithcode.com/api/v1/papers/?arxiv_id=")) {
+      assert.doesNotMatch(u, /paperswithcode\.com/, "Must strictly target live paperswithcode.co/api/v1 and never dead paperswithcode.com");
+      if (u.includes("paperswithcode.co/api/v1/papers/2501.12948?include_resources=true")) {
         return JSON.stringify({
-          results: [
-            {
-              id: "deepseek-r1-incentivizing-reasoning",
-              title: "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via RL",
-              abstract: "We introduce DeepSeek-R1Zero and DeepSeek-R1 trained via large-scale reinforcement learning.",
-              authors: ["DeepSeek-AI"],
-            },
+          id: "deepseek-r1-incentivizing-reasoning",
+          arxiv_id: "2501.12948",
+          title: "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via RL",
+          abstract: "We introduce DeepSeek-R1Zero and DeepSeek-R1 trained via large-scale reinforcement learning.",
+          authors: ["DeepSeek-AI"],
+          url_pdf: "https://arxiv.org/pdf/2501.12948.pdf",
+          repositories: [{ is_official: true, url: "https://github.com/deepseek-ai/DeepSeek-R1", stars: 68000 }],
+        });
+      }
+      if (u.includes("paperswithcode.co/api/v1/papers/search?")) {
+        return JSON.stringify({
+          items: [
             {
               id: "related-grpo",
+              arxiv_id: "2402.03300",
               title: "DeepSeekMath: Pushing the Limits of Mathematical Reasoning",
               url_abs: "https://arxiv.org/abs/2402.03300",
             },
           ],
         });
       }
-      if (u.includes("/repositories/")) {
-        return JSON.stringify({
-          results: [{ is_official: true, url: "https://github.com/deepseek-ai/DeepSeek-R1", stars: 68000 }],
-        });
+      if (u.includes("paperswithcode.co/api/v1/research/papers/2501.12948/read")) {
+        return "# DeepSeek-R1\n## 2. Group Relative Policy Optimization (GRPO)\nGRPO eliminates the critic model.";
       }
       if (u.includes("raw.githubusercontent.com")) {
         return "# DeepSeek-R1 Official Repository\nGRPO training & evaluation pipeline.";
@@ -5193,6 +5209,7 @@ test("v2.8.6 global code review: image-only user turns, Rust depth>7 sibling sea
   assert.equal(mockDossier.githubRepo, "https://github.com/deepseek-ai/DeepSeek-R1");
   assert.ok(mockDossier.relatedPapers.length >= 1);
   assert.match(mockDossier.repoReadmeExcerpt, /GRPO training/);
+  assert.match(mockDossier.paperMarkdownExcerpt, /Group Relative Policy Optimization/);
 
   const pwcGuidedZh = buildPaperGuidedStudyPrompt({
     title: mockDossier.officialTitle,
@@ -5403,4 +5420,104 @@ test("v2.8.6 global code review: image-only user turns, Rust depth>7 sibling sea
   const vsSearchJs = fs.readFileSync(path.join(__dirname, "../../src/services/hudAndSearch.js"), "utf8");
   assert.match(vsSearchJs, /qp\.sortByLabel\s*=\s*false/);
   assert.match(vsSearchJs, /Ranked by Relevance/);
+
+  // 11) v2.8.12 Pillar 1/2/3 Contracts:
+  //     - Far-right window edge Briefing trigger (`triggerX = winW`, `ev.clientX >= geom.triggerX - 9`) + constant-velocity calm slide (`480ms linear`)
+  //     - Native `https://paperswithcode.co` Right-Sidebar workbench (`#mhh-orca-pwc-stage` + `<webview id="mhh-orca-pwc-webview" partition="persist:mhh-paperswithcode">`)
+  //       with programmatic `.chat-composer` file upload + textarea fill + auto-send & 1-click return to Briefing or native Right-Sidebar tabs
+  //     - Zero false-positive paper prompt hijacking on engineering/UI feedback + real `paperswithcode.co/api/v1` dossier verification
+  //     - Orca `computer-use` (`ORCA_CLI_COMMAND`) spawn inheritance + macOS `NSIRD_screencaptureui_` screenshot drop staging + `/local-file?kind=base64`
+  const {
+    detectPaperDeepReadIntent: detectPwcV2812,
+    verifyDossierMatchesQuery,
+    buildPwcNativeChatPrompt,
+    buildPapersWithCodeUrl: buildPwcUrlV2812,
+  } = require("../../src/core/papersWithCodeLoop");
+
+  // User's exact multi-point UI/engineering bug report mentioning "带读论文" and "paper with code" MUST NEVER false-trigger!
+  const bugReportFalsePosCheck = detectPwcV2812({
+    text: "几个点：1.右侧的brief，还是主屏幕最右侧弹出吧（影响我看资源管理器），然后弹出和折叠的速度设置成匀速稍微有点太快了；2.paper with code的集成完全不到位，不能用的状态，立刻深度检查，如果是在看论文对吧，不论用户是在session里面聊天中提到了带读论文，还是发送的prompt里面有附件是论文还是brief里面的链接是论文都应该自动拉起paper with code 填好prompt发送给他",
+    attachments: [],
+  });
+  assert.equal(
+    bugReportFalsePosCheck.matched,
+    false,
+    "UI/engineering bug feedback mentioning 'paper with code' or '带读论文' must never be hijacked into a paper study prompt"
+  );
+
+  // Entry Point A: Mentioning a named paper / arXiv ID / academic URL in session chat MUST trigger
+  const namedPaperIntent = detectPwcV2812({
+    text: "带我精读《Attention Is All You Need》的核心注意力公式",
+    attachments: [],
+  });
+  assert.equal(namedPaperIntent.matched, true);
+  assert.equal(namedPaperIntent.query, "Attention Is All You Need");
+
+  const arxivChatIntent = detectPwcV2812({
+    text: "帮我读一下 https://arxiv.org/abs/1706.03762",
+    attachments: [],
+  });
+  assert.equal(arxivChatIntent.matched, true);
+  assert.equal(arxivChatIntent.arxivId, "1706.03762");
+
+  // Entry Point B: Attaching a `.pdf` / `.tex` / `.bib` paper in any session prompt MUST trigger
+  const pdfAttachIntent = detectPwcV2812({
+    text: "讲讲这篇的核心架构",
+    attachments: [{ path: "/tmp/DeepSeek_V3_Technical_Report.pdf", name: "DeepSeek_V3_Technical_Report.pdf" }],
+  });
+  assert.equal(pdfAttachIntent.matched, true);
+  assert.equal(pdfAttachIntent.hasPaperAttachment, true);
+
+  // Dossier relevance guard must reject random unrelated fallback search hits
+  assert.equal(
+    verifyDossierMatchesQuery(
+      { officialTitle: "Unrelated Quantum Chemistry Benchmark", arxivId: "" },
+      { query: "Attention Is All You Need", hasPaperAttachment: false }
+    ),
+    false
+  );
+  assert.equal(
+    verifyDossierMatchesQuery(
+      { officialTitle: "Attention Is All You Need", arxivId: "1706.03762" },
+      { query: "Attention Is All You Need" }
+    ),
+    true
+  );
+
+  const nativePwcPromptZh = buildPwcNativeChatPrompt({
+    title: "Attention Is All You Need",
+    arxivId: "1706.03762",
+    userPrompt: "重点推导 Scaled Dot-Product Attention 的方差缩放",
+    preferZh: true,
+  });
+  assert.match(nativePwcPromptZh, /@1706\.03762/);
+  assert.match(nativePwcPromptZh, /重点推导 Scaled Dot-Product Attention/);
+  assert.doesNotMatch(
+    buildPwcUrlV2812({ query: "Attention Is All You Need", mode: "chat", prompt: nativePwcPromptZh }),
+    /\/search\?q_meta=/,
+    "Deprecated 404 /search?q_meta= route must never be emitted anywhere"
+  );
+
+  // Far-right edge trigger + 480ms linear constant-velocity transition + Right-Sidebar native PwC workbench contracts
+  assert.match(prismClientSrc, /transition:\s*transform\s+480ms\s+linear/);
+  assert.match(prismClientSrc, /const triggerX\s*=\s*winW;/);
+  assert.match(prismClientSrc, /const atFarRightWindowEdge\s*=\s*ev\.clientX\s*>=\s*geom\.triggerX\s*-\s*9;/);
+  assert.doesNotMatch(prismClientSrc, /clip-path\s+320ms/);
+  assert.match(prismClientSrc, /id\s*=\s*"mhh-orca-pwc-stage"/);
+  assert.match(prismClientSrc, /id\s*=\s*"mhh-orca-pwc-webview"/);
+  assert.match(prismClientSrc, /partition",\s*"persist:mhh-paperswithcode"/);
+  assert.match(prismClientSrc, /function openPapersWithCodeSidebarWorkbench\(/);
+  assert.match(prismClientSrc, /function drivePendingPromptIntoPwcWebview\(/);
+  assert.match(prismClientSrc, /data-activity-item-id/);
+  assert.match(prismClientSrc, /NSIRD_screencaptureui_/);
+  assert.match(nexusHtmlSrc, /id="openPwcNativeBtn"/);
+  const nexusDashSrc = fs.readFileSync(path.join(__dirname, "../../media/nexusDashboard.js"), "utf8");
+  assert.match(nexusDashSrc, /function isClientAcademicPaperItem\(/);
+  assert.match(nexusDashSrc, /function handleStoryPrimaryClick\(/);
+
+  // Orca computer-use ORCA_CLI_COMMAND inheritance + `/local-file?kind=base64` PDF serving contract
+  const workerCoreSrc = fs.readFileSync(path.join(__dirname, "../../orca/host/workerCore.js"), "utf8");
+  assert.match(workerCoreSrc, /env\.ORCA_CLI_COMMAND/);
+  const embeddedHostSrc = fs.readFileSync(path.join(__dirname, "../../orca/host/embeddedPrismHost.js"), "utf8");
+  assert.match(embeddedHostSrc, /kind\s*===\s*"base64"/);
 });

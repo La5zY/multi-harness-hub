@@ -26,13 +26,13 @@
     while (window.__MHH_ORCA_PRISM_TEARDOWNS__.length > 0) {
       const fn = window.__MHH_ORCA_PRISM_TEARDOWNS__.pop();
       try {
-        if (typeof fn === "function") fn();
+        if (typeof fn === "function") fn({ preserveBackendStreams: true });
       } catch {}
     }
   }
   if (typeof window.__MHH_ORCA_PRISM_TEARDOWN__ === "function") {
     try {
-      window.__MHH_ORCA_PRISM_TEARDOWN__();
+      window.__MHH_ORCA_PRISM_TEARDOWN__({ preserveBackendStreams: true });
     } catch {}
   }
 
@@ -1455,47 +1455,50 @@
       flex-direction: column;
       overflow: hidden;
       border-radius: 0;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      opacity: 1;
+      visibility: hidden;
+      pointer-events: none;
+      transition:
+        box-shadow 480ms linear,
+        visibility 0s linear 480ms;
+    }
+    #mhh-orca-vault-deck.is-open {
+      visibility: visible;
+      pointer-events: auto;
+      box-shadow: -16px 0 42px rgba(0, 0, 0, 0.34);
+      transition:
+        box-shadow 480ms linear,
+        visibility 0s linear 0s;
+    }
+    html[data-mhh-theme="light"] #mhh-orca-vault-deck.is-open,
+    html.light #mhh-orca-vault-deck.is-open {
+      box-shadow: -12px 0 36px rgba(15, 23, 42, 0.13);
+    }
+    .mhh-vault-slide-track {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
       border-left: 1px solid var(--mhh-border, rgba(255, 255, 255, 0.1));
       border-right: 1px solid var(--mhh-border, rgba(255, 255, 255, 0.08));
       border-top: 1px solid var(--mhh-border, rgba(255, 255, 255, 0.08));
       background: var(--mhh-surface-bg, var(--sidebar, var(--background, #14171d)));
-      box-shadow: 16px 0 42px rgba(0, 0, 0, 0.34);
-      clip-path: inset(0 100% 0 0);
-      transform: translate3d(0, 0, 0);
-      opacity: 0;
-      visibility: hidden;
-      pointer-events: none;
-      will-change: clip-path, opacity;
-      transition:
-        clip-path 320ms cubic-bezier(0.22, 1, 0.36, 1),
-        opacity 180ms ease,
-        visibility 0s linear 320ms;
+      transform: translate3d(100%, 0, 0);
+      will-change: transform;
+      transition: transform 480ms linear;
+      box-sizing: border-box;
     }
-    #mhh-orca-vault-deck[data-expand-dir="left"] {
-      box-shadow: -16px 0 42px rgba(0, 0, 0, 0.36);
-      clip-path: inset(0 0 0 100%);
-    }
-    #mhh-orca-vault-deck.is-open,
-    #mhh-orca-vault-deck[data-expand-dir="left"].is-open {
-      clip-path: inset(0 0% 0 0%);
-      transform: translate3d(0, 0, 0);
-      opacity: 1;
-      visibility: visible;
-      pointer-events: auto;
-      transition:
-        clip-path 320ms cubic-bezier(0.22, 1, 0.36, 1),
-        opacity 165ms ease,
-        visibility 0s linear 0s;
-    }
-    html[data-mhh-theme="light"] #mhh-orca-vault-deck,
-    html.light #mhh-orca-vault-deck {
+    html[data-mhh-theme="light"] .mhh-vault-slide-track,
+    html.light .mhh-vault-slide-track {
       background: var(--mhh-surface-bg, var(--sidebar, var(--background, #f6f8fd)));
       border-color: var(--mhh-border, rgba(15, 23, 42, 0.11));
-      box-shadow: 12px 0 36px rgba(15, 23, 42, 0.12);
     }
-    html[data-mhh-theme="light"] #mhh-orca-vault-deck[data-expand-dir="left"],
-    html.light #mhh-orca-vault-deck[data-expand-dir="left"] {
-      box-shadow: -12px 0 36px rgba(15, 23, 42, 0.12);
+    #mhh-orca-vault-deck.is-open .mhh-vault-slide-track {
+      transform: translate3d(0, 0, 0);
     }
     #mhh-orca-vault-frame {
       display: block !important;
@@ -1504,6 +1507,100 @@
       flex: 1 1 auto;
       border: 0;
       background: transparent;
+    }
+    #mhh-orca-vault-frame[hidden],
+    #mhh-orca-pwc-stage[hidden] {
+      display: none !important;
+    }
+    #mhh-orca-pwc-stage {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      flex: 1 1 auto;
+      min-height: 0;
+      background: var(--mhh-surface-bg, var(--sidebar, var(--background, #11100e)));
+    }
+    .mhh-pwc-topbar {
+      height: 35px;
+      padding: 0 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      border-bottom: 1px solid var(--mhh-border, rgba(148, 163, 184, 0.16));
+      background: color-mix(in srgb, var(--mhh-fg) 2.5%, var(--mhh-surface-bg, transparent));
+      flex-shrink: 0;
+      user-select: none;
+    }
+    .mhh-pwc-nav-left,
+    .mhh-pwc-nav-modes,
+    .mhh-pwc-nav-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      min-width: 0;
+    }
+    .mhh-pwc-btn {
+      height: 23px;
+      padding: 0 7px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--mhh-muted);
+      font: 540 11px/1 var(--mhh-font-sans);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+    }
+    .mhh-pwc-btn:hover:not([disabled]) {
+      color: var(--mhh-fg);
+      background: var(--mhh-hover);
+    }
+    .mhh-pwc-btn[disabled] {
+      opacity: 0.36;
+      cursor: default;
+    }
+    .mhh-pwc-btn.is-active {
+      color: var(--mhh-fg);
+      background: color-mix(in srgb, var(--mhh-fg) 9%, transparent);
+      border-color: var(--mhh-border);
+      font-weight: 620;
+    }
+    .mhh-pwc-btn.is-back-brief {
+      color: var(--mhh-fg);
+      font-weight: 600;
+    }
+    .mhh-pwc-status-strip {
+      padding: 4px 10px;
+      font: 480 10.8px/1.3 var(--mhh-font-sans);
+      color: var(--mhh-muted);
+      border-bottom: 1px solid var(--mhh-border);
+      background: color-mix(in srgb, var(--mhh-fg) 3%, transparent);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex-shrink: 0;
+    }
+    .mhh-pwc-status-strip[hidden] {
+      display: none !important;
+    }
+    .mhh-pwc-webview-host {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    #mhh-orca-pwc-webview {
+      flex: 1 1 auto;
+      width: 100%;
+      height: 100%;
+      border: 0;
     }
     #mhh-orca-right-terminal-dock {
       pointer-events: auto;
@@ -7797,6 +7894,7 @@
   let activeTurnDiffAnchorEl = null;
   let activeInspectorPatchSameSessionFn = null;
   let lastHandledPaperSignalId = "";
+  const clientBootedAt = Date.now();
 
   const explorerSessionDrawer = document.createElement("div");
   explorerSessionDrawer.id = "mhh-orca-explorer-session-drawer";
@@ -7809,6 +7907,8 @@
   const vaultDeck = document.createElement("div");
   vaultDeck.id = "mhh-orca-vault-deck";
   vaultDeck.setAttribute("aria-hidden", "true");
+  const vaultSlideTrack = document.createElement("div");
+  vaultSlideTrack.className = "mhh-vault-slide-track";
   const vaultFrame = document.createElement("iframe");
   vaultFrame.id = "mhh-orca-vault-frame";
   vaultFrame.title = "Multi-Harness Hub \u00b7 AI Briefing & Papers with Code";
@@ -7817,6 +7917,93 @@
     pushHostUiSyncToPluginPanel();
   });
 
+  // 右侧边栏内嵌原生 `https://paperswithcode.co` 交互演示工作台（Electron `<webview>` 独立会话持久态 + 自动填词/上传论文附件/自动发送 + 一键返回简报或任意原生右栏）
+  const pwcStageEl = document.createElement("div");
+  pwcStageEl.id = "mhh-orca-pwc-stage";
+  pwcStageEl.hidden = true;
+
+  const pwcTopbar = document.createElement("div");
+  pwcTopbar.className = "mhh-pwc-topbar";
+  const pwcNavLeft = document.createElement("div");
+  pwcNavLeft.className = "mhh-pwc-nav-left";
+  const pwcBackToBriefBtn = document.createElement("button");
+  pwcBackToBriefBtn.type = "button";
+  pwcBackToBriefBtn.className = "mhh-pwc-btn is-back-brief";
+  pwcBackToBriefBtn.dataset.pwcAction = "back-to-briefing";
+  pwcBackToBriefBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.2 3.5 5.5 8l4.7 4.5"/></svg><span>${L("\u7b80\u62a5", "Brief")}</span>`;
+
+  const pwcNavModes = document.createElement("div");
+  pwcNavModes.className = "mhh-pwc-nav-modes";
+  const pwcModeChatBtn = document.createElement("button");
+  pwcModeChatBtn.type = "button";
+  pwcModeChatBtn.className = "mhh-pwc-btn is-active";
+  pwcModeChatBtn.dataset.pwcMode = "chat";
+  pwcModeChatBtn.textContent = L("AI \u5bfc\u8bfb", "AI Chat");
+  const pwcModePdfBtn = document.createElement("button");
+  pwcModePdfBtn.type = "button";
+  pwcModePdfBtn.className = "mhh-pwc-btn";
+  pwcModePdfBtn.dataset.pwcMode = "pdf";
+  pwcModePdfBtn.disabled = true;
+  pwcModePdfBtn.textContent = L("PDF \u539f\u6587", "PDF");
+  const pwcModePaperBtn = document.createElement("button");
+  pwcModePaperBtn.type = "button";
+  pwcModePaperBtn.className = "mhh-pwc-btn";
+  pwcModePaperBtn.dataset.pwcMode = "paper";
+  pwcModePaperBtn.textContent = L("\u4ee3\u7801\u4e0e\u699c\u5355", "Code & SOTA");
+  pwcNavModes.append(pwcModeChatBtn, pwcModePdfBtn, pwcModePaperBtn);
+  pwcNavLeft.append(pwcBackToBriefBtn);
+
+  const pwcNavRight = document.createElement("div");
+  pwcNavRight.className = "mhh-pwc-nav-right";
+  const pwcHistBackBtn = document.createElement("button");
+  pwcHistBackBtn.type = "button";
+  pwcHistBackBtn.className = "mhh-pwc-btn";
+  pwcHistBackBtn.title = L("\u540e\u9000", "Back");
+  pwcHistBackBtn.textContent = "\u2039";
+  const pwcReloadBtn = document.createElement("button");
+  pwcReloadBtn.type = "button";
+  pwcReloadBtn.className = "mhh-pwc-btn";
+  pwcReloadBtn.title = L("\u5237\u65b0 Papers with Code", "Reload Papers with Code");
+  pwcReloadBtn.textContent = "\u21bb";
+  const pwcExtBtn = document.createElement("button");
+  pwcExtBtn.type = "button";
+  pwcExtBtn.className = "mhh-pwc-btn";
+  pwcExtBtn.title = L("\u5728\u5916\u90e8\u6d4f\u89c8\u5668\u6253\u5f00", "Open in Browser");
+  pwcExtBtn.textContent = "\u2197";
+  const pwcCollapseToSidebarBtn = document.createElement("button");
+  pwcCollapseToSidebarBtn.type = "button";
+  pwcCollapseToSidebarBtn.className = "mhh-pwc-btn";
+  pwcCollapseToSidebarBtn.dataset.pwcAction = "return-to-sidebar";
+  pwcCollapseToSidebarBtn.title = L("\u6536\u8d77\u5e76\u8fd4\u56de\u53f3\u4fa7\u8d44\u6e90\u7ba1\u7406\u5668 / \u539f\u751f\u4fa7\u680f (Esc)", "Return to Right-Sidebar Explorer / Native Panels (Esc)");
+  pwcCollapseToSidebarBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3.8 13.5 8l-4 4.2"/><path d="M2.8 8h10.4"/><path d="M14.6 3.2v9.6"/></svg>`;
+  pwcNavRight.append(pwcHistBackBtn, pwcReloadBtn, pwcExtBtn, pwcCollapseToSidebarBtn);
+  pwcTopbar.append(pwcNavLeft, pwcNavModes, pwcNavRight);
+
+  const pwcStatusStrip = document.createElement("div");
+  pwcStatusStrip.className = "mhh-pwc-status-strip";
+  pwcStatusStrip.hidden = true;
+
+  const pwcWebviewHost = document.createElement("div");
+  pwcWebviewHost.className = "mhh-pwc-webview-host";
+  pwcStageEl.append(pwcTopbar, pwcStatusStrip, pwcWebviewHost);
+
+  let pwcWebviewEl = null;
+  let pwcWebviewDomReady = false;
+  let vaultSurfaceMode = "briefing"; // "briefing" | "pwc"
+  let pwcPinnedOpen = false;
+  let pwcActiveContext = {
+    mode: "chat",
+    title: "",
+    arxivId: "",
+    routeId: "",
+    chatUrl: "https://paperswithcode.co/chat",
+    pdfUrl: "",
+    paperUrl: "https://paperswithcode.co/papers",
+    pendingPrompt: "",
+    pendingFiles: [],
+    promptSentToken: "",
+  };
+
   let floatingBriefingOpen = false;
   let floatingBriefingOpenedAt = 0;
   let isPointerInsideBriefingDrawer = false;
@@ -7824,11 +8011,11 @@
   let briefingHoverOpenTimer = 0;
   let briefingAutoCloseTimer = 0;
   let cachedOrcaRightSidebarWidth = 456;
-  let lastBriefingSeamX = 0;
+  let lastBriefingTriggerX = 0;
   let lastBriefingDrawerLeft = 0;
   let lastBriefingDrawerRight = 0;
   let lastMainPointerX = -1;
-  let wasPointerLeftOfSeam = true;
+  let wasPointerLeftOfEdge = true;
   let briefingManuallyCollapsedLatch = false;
   let lastBriefingFramePointerAt = 0;
 
@@ -7843,8 +8030,362 @@
     }
   }
 
-  // [ZH] 实时对齐主工作区与右侧边栏之间的分界缝（seamX）及整个右侧边栏的精确像素宽度（100% 等宽、从分界缝向右丝滑延展）
-  // [EN] Align exact seam coordinate (`seamX`) between Main Stage and Right Sidebar and match 100% of Right Sidebar's exact width
+  function setVaultSurfaceMode(nextMode, { pinOpen = false } = {}) {
+    vaultSurfaceMode = nextMode === "pwc" ? "pwc" : "briefing";
+    vaultFrame.hidden = vaultSurfaceMode !== "briefing";
+    pwcStageEl.hidden = vaultSurfaceMode !== "pwc";
+    if (vaultSurfaceMode === "pwc") {
+      if (pinOpen) pwcPinnedOpen = true;
+    } else {
+      pwcPinnedOpen = false;
+      ensureFloatingBriefingFrameLoaded();
+    }
+  }
+
+  function syncPwcThemeIntoWebview() {
+    if (!pwcWebviewEl || !pwcWebviewDomReady || typeof pwcWebviewEl.executeJavaScript !== "function") return;
+    const isDark = detectColorScheme() !== "light";
+    const themeStr = isDark ? "dark" : "light";
+    try {
+      pwcWebviewEl
+        .executeJavaScript(
+          `(() => {
+            try { localStorage.setItem("pwc-theme", ${JSON.stringify(themeStr)}); } catch {}
+            document.documentElement.classList.toggle("dark", ${isDark});
+            document.documentElement.classList.toggle("light", ${!isDark});
+          })();`,
+          true
+        )
+        .catch(() => {});
+    } catch {}
+  }
+
+  function updatePwcModeTabUi(activeMode) {
+    pwcActiveContext.mode = activeMode;
+    pwcModeChatBtn.classList.toggle("is-active", activeMode === "chat");
+    pwcModePdfBtn.classList.toggle("is-active", activeMode === "pdf");
+    pwcModePaperBtn.classList.toggle("is-active", activeMode === "paper");
+    pwcModePdfBtn.disabled = !pwcActiveContext.pdfUrl;
+  }
+
+  async function drivePendingPromptIntoPwcWebview() {
+    if (!pwcWebviewEl || !pwcWebviewDomReady || typeof pwcWebviewEl.executeJavaScript !== "function") return;
+    const promptText = String(pwcActiveContext.pendingPrompt || "").trim();
+    const filesPayload = Array.isArray(pwcActiveContext.pendingFiles) ? pwcActiveContext.pendingFiles : [];
+    const dispatchToken = pwcActiveContext.promptSentToken;
+    if (!promptText && filesPayload.length === 0) return;
+
+    syncPwcThemeIntoWebview();
+    try {
+      const res = await pwcWebviewEl.executeJavaScript(
+        `(async () => {
+          const PROMPT = ${JSON.stringify(promptText)};
+          const FILES = ${JSON.stringify(filesPayload)};
+          const TOKEN = ${JSON.stringify(dispatchToken)};
+          if (!location.pathname.startsWith("/chat")) return { state: "not_chat_route", path: location.pathname };
+          if (window.__MHH_PWC_DISPATCHED_TOKEN__ === TOKEN) return { state: "already_dispatched" };
+
+          const waitFor = async (fn, timeoutMs = 6500) => {
+            const t0 = Date.now();
+            while (Date.now() - t0 < timeoutMs) {
+              const v = fn();
+              if (v) return v;
+              await new Promise((r) => setTimeout(r, 90));
+            }
+            return null;
+          };
+
+          const composer = await waitFor(() => document.querySelector(".chat-composer"), 7000);
+          if (!composer) {
+            const signInLink = document.querySelector('a[href*="/login"], a[href*="huggingface.co/oauth"], button');
+            return { state: "no_composer_yet", hasSignIn: Boolean(signInLink) };
+          }
+
+          // 若 URL ?q= 已由 paperswithcode.co 的 hn() 自动发送进会话列表且无待传本地 PDF 附件，直接标记成功
+          const hasExistingTurn = Boolean(
+            document.getElementById("queued-launch-preview") ||
+              document.querySelector(".chat-conversation [data-message-id]")
+          );
+          if (hasExistingTurn && FILES.length === 0) {
+            window.__MHH_PWC_DISPATCHED_TOKEN__ = TOKEN;
+            return { state: "auto_sent_via_url_q" };
+          }
+
+          // 1) 若携带本地 PDF / LaTeX / BibTeX / 图片附件，直接注入 .chat-composer input[type="file"] 原生上传
+          if (FILES.length > 0) {
+            const fileInput = composer.querySelector('input[type="file"]');
+            if (fileInput) {
+              const dt = new DataTransfer();
+              for (const f of FILES) {
+                try {
+                  const bin = atob(f.base64);
+                  const arr = new Uint8Array(bin.length);
+                  for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+                  dt.items.add(new File([arr], f.name || "paper.pdf", { type: f.mimeType || "application/pdf" }));
+                } catch {}
+              }
+              if (dt.files.length > 0) {
+                fileInput.files = dt.files;
+                fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+                await new Promise((r) => setTimeout(r, 220));
+                await waitFor(() => !composer.querySelector(".chat-file-chip-pending"), 12000);
+              }
+            }
+          }
+
+          // 2) 通过 React 原生受控 setter 填入结构化导读提示词
+          const ta = composer.querySelector("textarea");
+          if (ta && PROMPT) {
+            if (!String(ta.value || "").trim()) {
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+              if (setter) setter.call(ta, PROMPT);
+              else ta.value = PROMPT;
+              ta.dispatchEvent(new Event("input", { bubbles: true }));
+              await new Promise((r) => setTimeout(r, 120));
+            }
+          }
+
+          // 3) 自动点击发送按钮（若尚未登录 Hugging Face 则保留已填好的提示词供用户一键授权后自动发出）
+          const sendBtn =
+            composer.querySelector('button.chat-send[aria-label="Send message"]:not([disabled])') ||
+            composer.querySelector("button.chat-send.chat-send-on:not([disabled])");
+          if (sendBtn) {
+            window.__MHH_PWC_DISPATCHED_TOKEN__ = TOKEN;
+            sendBtn.click();
+            return { state: "clicked_send" };
+          }
+          if (ta && String(ta.value || "").trim()) {
+            window.__MHH_PWC_DISPATCHED_TOKEN__ = TOKEN;
+            ta.focus();
+            ta.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true })
+            );
+            return { state: "dispatched_enter" };
+          }
+          return { state: "draft_ready" };
+        })();`,
+        true
+      );
+      if (
+        res?.state === "clicked_send" ||
+        res?.state === "auto_sent_via_url_q" ||
+        res?.state === "dispatched_enter" ||
+        res?.state === "already_dispatched"
+      ) {
+        pwcActiveContext.pendingPrompt = "";
+        pwcActiveContext.pendingFiles = [];
+        pwcStatusStrip.hidden = true;
+      } else if (res?.state === "draft_ready" || res?.state === "no_composer_yet") {
+        pwcStatusStrip.textContent = L(
+          "\u2726 \u5df2\u4e3a Papers with Code \u586b\u597d\u5bfc\u8bfb\u63d0\u793a\u8bcd\uff08\u9996\u6b21\u767b\u5f55 Hugging Face \u540e\u5c06\u6c38\u4e45\u4fdd\u6301\u4f1a\u8bdd\u5e76\u81ea\u52a8\u53d1\u9001\uff09",
+          "\u2726 Guided study prompt prepared in Papers with Code (sign in once with Hugging Face to auto-send & persist)"
+        );
+        pwcStatusStrip.hidden = false;
+      }
+    } catch {}
+  }
+
+  function ensurePwcWebviewMounted(initialUrl = "https://paperswithcode.co/chat") {
+    if (pwcWebviewEl && pwcWebviewEl.isConnected) return pwcWebviewEl;
+    pwcWebviewDomReady = false;
+    let wv;
+    try {
+      wv = document.createElement("webview");
+      wv.id = "mhh-orca-pwc-webview";
+      wv.setAttribute("partition", "persist:mhh-paperswithcode");
+      wv.setAttribute("allowpopups", "true");
+      wv.setAttribute("src", initialUrl);
+      wv.addEventListener("dom-ready", () => {
+        pwcWebviewDomReady = true;
+        syncPwcThemeIntoWebview();
+        void drivePendingPromptIntoPwcWebview();
+      });
+      wv.addEventListener("did-navigate-in-page", () => {
+        void drivePendingPromptIntoPwcWebview();
+      });
+      wv.addEventListener("did-finish-load", () => {
+        pwcWebviewDomReady = true;
+        void drivePendingPromptIntoPwcWebview();
+      });
+    } catch {
+      wv = document.createElement("iframe");
+      wv.id = "mhh-orca-pwc-webview";
+      wv.src = initialUrl;
+    }
+    pwcWebviewEl = wv;
+    pwcWebviewHost.replaceChildren(wv);
+    return wv;
+  }
+
+  function navigatePwcWebview(targetUrl) {
+    const clean = String(targetUrl || "https://paperswithcode.co/chat").trim();
+    if (!pwcWebviewEl || !pwcWebviewEl.isConnected) {
+      ensurePwcWebviewMounted(clean);
+      return;
+    }
+    if (!pwcWebviewDomReady) {
+      if (pwcWebviewEl.getAttribute("src") !== clean) {
+        pwcWebviewEl.setAttribute("src", clean);
+      }
+      return;
+    }
+    try {
+      const curUrl = typeof pwcWebviewEl.getURL === "function" ? pwcWebviewEl.getURL() : pwcWebviewEl.getAttribute("src");
+      if (curUrl === clean) {
+        void drivePendingPromptIntoPwcWebview();
+        return;
+      }
+      if (typeof pwcWebviewEl.loadURL === "function") {
+        void pwcWebviewEl.loadURL(clean).catch(() => {});
+      } else {
+        pwcWebviewEl.setAttribute("src", clean);
+      }
+    } catch {
+      pwcWebviewEl.setAttribute("src", clean);
+    }
+  }
+
+  pwcBackToBriefBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setVaultSurfaceMode("briefing");
+    setFloatingBriefingOpen(true);
+  });
+  pwcModeChatBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    updatePwcModeTabUi("chat");
+    navigatePwcWebview(pwcActiveContext.chatUrl || "https://paperswithcode.co/chat");
+  });
+  pwcModePdfBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!pwcActiveContext.pdfUrl) return;
+    updatePwcModeTabUi("pdf");
+    navigatePwcWebview(pwcActiveContext.pdfUrl);
+  });
+  pwcModePaperBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    updatePwcModeTabUi("paper");
+    navigatePwcWebview(pwcActiveContext.paperUrl || "https://paperswithcode.co/papers");
+  });
+  pwcHistBackBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    try {
+      if (pwcWebviewEl && pwcWebviewDomReady && typeof pwcWebviewEl.canGoBack === "function" && pwcWebviewEl.canGoBack()) {
+        pwcWebviewEl.goBack();
+      }
+    } catch {}
+  });
+  pwcReloadBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    try {
+      if (pwcWebviewEl && pwcWebviewDomReady && typeof pwcWebviewEl.reload === "function") pwcWebviewEl.reload();
+    } catch {}
+  });
+  pwcExtBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    let liveUrl = "";
+    if (pwcWebviewEl && pwcWebviewDomReady && typeof pwcWebviewEl.getURL === "function") {
+      try {
+        liveUrl = pwcWebviewEl.getURL() || "";
+      } catch {}
+    }
+    const cur =
+      liveUrl ||
+      (pwcActiveContext.mode === "pdf"
+        ? pwcActiveContext.pdfUrl
+        : pwcActiveContext.mode === "paper"
+          ? pwcActiveContext.paperUrl
+          : pwcActiveContext.chatUrl) ||
+      "https://paperswithcode.co";
+    window.open(cur, "_blank", "noopener,noreferrer");
+  });
+  pwcCollapseToSidebarBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    pwcPinnedOpen = false;
+    briefingManuallyCollapsedLatch = true;
+    setFloatingBriefingOpen(false);
+  });
+
+  async function openPapersWithCodeSidebarWorkbench(spec = {}) {
+    const title = String(spec.title || spec.query || "").trim();
+    const arxivId = String(spec.arxivId || "").trim();
+    const routeId = String(spec.routeId || arxivId || "").trim();
+    const pwcChatPrompt = String(spec.pwcChatPrompt || "").trim();
+    const attachmentPaths = Array.isArray(spec.attachmentPaths) ? spec.attachmentPaths.filter(Boolean) : [];
+
+    // 预读取本地论文附件（如 PDF / TeX / Bib）以便直接注入 `paperswithcode.co/chat` 原生上传器
+    const loadedFiles = [];
+    for (const fp of attachmentPaths.slice(0, 3)) {
+      if (!/\.(?:pdf|tex|bib|md|txt|png|jpe?g|webp)$/i.test(String(fp))) continue;
+      try {
+        const r = await fetch(
+          `${ORIGIN}/local-file?kind=base64&token=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(fp)}`
+        );
+        const j = r.ok ? await r.json() : null;
+        if (j?.ok && j.base64) {
+          loadedFiles.push({
+            name: j.name || String(fp).split("/").pop() || "paper.pdf",
+            mimeType: j.mimeType || "application/pdf",
+            base64: j.base64,
+          });
+        }
+      } catch {}
+    }
+
+    const paperUrl =
+      spec.pwcPaperUrl ||
+      spec.papersWithCodeUrl ||
+      (routeId
+        ? `https://paperswithcode.co/papers/${encodeURIComponent(routeId)}`
+        : title
+          ? `https://paperswithcode.co/papers?q=${encodeURIComponent(title)}`
+          : "https://paperswithcode.co/papers");
+    const pdfUrl =
+      spec.pwcPdfUrl || (routeId ? `https://paperswithcode.co/pdf/${encodeURIComponent(routeId)}` : "");
+    // 若存在需先上传的本地附件，则先打开 `/chat` 待附件上传完成后再自动填入并点击发送；否则直接通过 `/chat?q=` 原生直发并带 DOM 双保险兜底
+    const chatUrl =
+      loadedFiles.length > 0
+        ? "https://paperswithcode.co/chat"
+        : spec.pwcChatUrl ||
+          (pwcChatPrompt
+            ? `https://paperswithcode.co/chat?q=${encodeURIComponent(pwcChatPrompt)}`
+            : "https://paperswithcode.co/chat");
+
+    pwcActiveContext = {
+      mode: "chat",
+      title,
+      arxivId,
+      routeId,
+      chatUrl,
+      pdfUrl,
+      paperUrl,
+      pendingPrompt: pwcChatPrompt,
+      pendingFiles: loadedFiles,
+      promptSentToken: `pwc-turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    };
+    updatePwcModeTabUi("chat");
+
+    if (pwcChatPrompt || loadedFiles.length > 0) {
+      pwcStatusStrip.textContent = L(
+        `\u2726 \u6b63\u5728\u5411 Papers with Code \u540c\u6b65${loadedFiles.length > 0 ? "\u8bba\u6587\u9644\u4ef6\u4e0e" : ""}\u5bfc\u8bfb\u63d0\u793a\u8bcd\u2026`,
+        `\u2726 Sending ${loadedFiles.length > 0 ? "paper attachment & " : ""}guided study prompt to Papers with Code\u2026`
+      );
+      pwcStatusStrip.hidden = false;
+    } else {
+      pwcStatusStrip.hidden = true;
+    }
+
+    briefingManuallyCollapsedLatch = false;
+    setVaultSurfaceMode("pwc", { pinOpen: true });
+    const alreadyMounted = Boolean(pwcWebviewEl && pwcWebviewEl.isConnected);
+    ensurePwcWebviewMounted(chatUrl);
+    if (alreadyMounted) navigatePwcWebview(chatUrl);
+    setFloatingBriefingOpen(true);
+  }
+
+  // [ZH] 仅从主窗口最右侧边缘（`winW`）触发向右向左的匀速（480ms linear）滑出：
+  //      1) 彻底避开中央工作区与右侧资源管理器之间的分界缝，在右栏浏览资源管理器 / Git 时 0% 误触遮挡；
+  //      2) 保留最右侧 40px 原生右活动栏图标完全裸露可点，点任意右栏原生图标立即丝滑收起并回到对应原生面板。
+  // [EN] Anchor Briefing trigger strictly to the far-right window edge (`winW`) with 480ms constant-velocity (`linear`) slide, leaving Explorer & right activity icons 100% unobstructed
   function syncFloatingBriefingGeometry() {
     const winW = window.innerWidth || 1280;
     const winH = window.innerHeight || 820;
@@ -7854,57 +8395,62 @@
     const rColRect = rightPanelCol ? rightPanelCol.getBoundingClientRect() : null;
     const rightPanelOpen = Boolean(rColRect && rColRect.width > 40);
 
-    let seamX = 0;
-    let drawerLeft = 0;
+    let firstActLeft = 0;
+    for (const actEl of document.querySelectorAll("[data-activity-item-id]")) {
+      const ar = actEl.getBoundingClientRect();
+      if (ar.width > 12 && ar.left > winW - 96) {
+        firstActLeft = Math.round(ar.left);
+        break;
+      }
+    }
+    const rightDockEdge = rightPanelOpen && rColRect
+      ? Math.round(rColRect.right)
+      : firstActLeft > 240
+        ? firstActLeft
+        : Math.max(320, winW - 40);
+
     let drawerWidth = 0;
+    let drawerLeft = 0;
     let drawerTop = 36;
     let drawerHeight = Math.max(240, winH - 60);
-    let expandDir = "right";
 
     if (rightPanelOpen && rColRect) {
       const rPanelRect = rightPanel ? rightPanel.getBoundingClientRect() : rColRect;
-      seamX = Math.round(rColRect.left);
       drawerWidth = Math.round(rColRect.width);
       cachedOrcaRightSidebarWidth = drawerWidth;
-      drawerLeft = seamX;
+      drawerLeft = Math.round(rColRect.left);
       drawerTop = Math.max(34, Math.round(rPanelRect.top || 36));
       drawerHeight = Math.max(200, Math.round(rColRect.bottom - drawerTop));
-      expandDir = "right";
     } else {
       const stRect = stageCol ? stageCol.getBoundingClientRect() : null;
-      seamX = stRect && stRect.width > 120 ? Math.round(stRect.right) : Math.max(320, winW - 40);
-      const targetW = Math.max(280, Math.round(cachedOrcaRightSidebarWidth || 456));
-      drawerWidth = Math.min(targetW, Math.max(280, seamX - 64));
-      drawerLeft = Math.round(seamX - drawerWidth);
+      const targetW = Math.max(320, Math.round(cachedOrcaRightSidebarWidth || 456));
+      drawerWidth = Math.min(targetW, Math.max(300, rightDockEdge - 64));
+      drawerLeft = Math.round(rightDockEdge - drawerWidth);
       const bottomY = stRect && stRect.bottom > 200 ? Math.round(stRect.bottom) : winH - 24;
       drawerTop = 36;
       drawerHeight = Math.max(200, bottomY - drawerTop);
-      expandDir = "left";
     }
 
-    lastBriefingSeamX = seamX;
+    const triggerX = winW;
+    lastBriefingTriggerX = triggerX;
     lastBriefingDrawerLeft = drawerLeft;
     lastBriefingDrawerRight = drawerLeft + drawerWidth;
 
-    briefingEdgeCue.style.left = `${seamX}px`;
-    briefingEdgeCue.style.top = `${Math.round(drawerTop + drawerHeight * 0.5)}px`;
-    if (vaultDeck.dataset.expandDir !== expandDir) {
-      vaultDeck.dataset.expandDir = expandDir;
-    }
+    briefingEdgeCue.style.left = `${Math.max(0, winW - 3)}px`;
+    briefingEdgeCue.style.top = `${Math.round(drawerTop + drawerHeight * 0.52)}px`;
     vaultDeck.style.left = `${drawerLeft}px`;
     vaultDeck.style.top = `${drawerTop}px`;
     vaultDeck.style.width = `${drawerWidth}px`;
     vaultDeck.style.height = `${drawerHeight}px`;
 
     return {
-      seamX,
+      triggerX,
       drawerLeft,
       drawerRight: drawerLeft + drawerWidth,
       drawerWidth,
       drawerTop,
       drawerBottom: drawerTop + drawerHeight,
       rightPanelOpen,
-      expandDir,
     };
   }
 
@@ -7925,11 +8471,16 @@
     syncFloatingBriefingGeometry();
     if (wantOpen) {
       floatingBriefingOpenedAt = Date.now();
-      ensureFloatingBriefingFrameLoaded();
+      if (vaultSurfaceMode === "briefing") {
+        ensureFloatingBriefingFrameLoaded();
+      } else {
+        syncPwcThemeIntoWebview();
+      }
       document.documentElement.dataset.mhhBriefingOpen = "1";
     } else {
       briefingInputFocused = false;
-      wasPointerLeftOfSeam = false;
+      pwcPinnedOpen = false;
+      wasPointerLeftOfEdge = false;
       delete document.documentElement.dataset.mhhBriefingOpen;
     }
     floatingBriefingOpen = wantOpen;
@@ -7943,12 +8494,14 @@
     }
   }
 
-  function scheduleFloatingBriefingAutoClose(delayMs = 320) {
+  function scheduleFloatingBriefingAutoClose(delayMs = 340) {
+    if (pwcPinnedOpen) return;
     if (briefingAutoCloseTimer) window.clearTimeout(briefingAutoCloseTimer);
     briefingAutoCloseTimer = window.setTimeout(() => {
       briefingAutoCloseTimer = 0;
-      const frameActiveRecently = Date.now() - lastBriefingFramePointerAt < 380;
-      const holdBoundaryX = Math.min(lastBriefingSeamX || 0, lastBriefingDrawerLeft || 0) - 36;
+      if (pwcPinnedOpen) return;
+      const frameActiveRecently = Date.now() - lastBriefingFramePointerAt < 400;
+      const holdBoundaryX = (lastBriefingDrawerLeft || 0) - 28;
       const stillInRightZone = lastMainPointerX >= holdBoundaryX && holdBoundaryX > 0;
       if (!frameActiveRecently && !stillInRightZone && !briefingInputFocused) {
         isPointerInsideBriefingDrawer = false;
@@ -8183,7 +8736,8 @@
     })();
   });
 
-  vaultDeck.append(vaultFrame);
+  vaultSlideTrack.append(vaultFrame, pwcStageEl);
+  vaultDeck.append(vaultSlideTrack);
 
   // ============================================================================
   // [ZH] 全局统一圆角模型 + 思考强度（Thinking Effort）+ 同会话跨厂商接续看板（Screenshots 1, 2 & 3）
@@ -10009,8 +10563,20 @@
         if (!fp && typeof f?.path === "string") fp = f.path;
         if (fp) {
           const dataUrl = await readImageBlobAsDataUrl(f);
+          // macOS 截屏浮窗临时目录 `NSIRD_screencaptureui_*` / `TemporaryItems` 会在数秒后收回子进程 TCC 读权限，必须在拖入瞬间落盘至持久附件仓
+          let persistedPath = fp;
+          if (dataUrl && /NSIRD_screencaptureui_|\/TemporaryItems\//i.test(fp)) {
+            try {
+              const staged = await postClipboardAttachmentWithRetry({
+                dataUrl,
+                fileName: f.name || fp.split("/").pop() || "screenshot.png",
+                mimeType: f.type || "image/png",
+              });
+              if (staged?.ok && staged.path) persistedPath = staged.path;
+            } catch {}
+          }
           candidates.push({
-            path: fp,
+            path: persistedPath,
             name: f.name || "",
             size: Number(f.size) || 0,
             isDirectory: f.type === "" && f.size === 0,
@@ -18155,16 +18721,44 @@
     const cleanText = String(text || "").trim();
     const attList = Array.isArray(attachments) ? attachments : [];
     const paperAtts = attList.filter((a) => /\.(?:pdf|tex|bib)$/i.test(String(a?.path || a?.name || "")));
+    const academicUrlM = cleanText.match(
+      /https?:\/\/(?:(?:[\w-]+\.)?(?:arxiv\.org\/(?:abs|pdf|html)\/[^\s)>\]"']+|openreview\.net\/(?:forum|pdf)\?id=[^\s)>\]"']+|aclanthology\.org\/[^\s)>\]"']+|paperswithcode\.co(?:m)?\/(?:papers?|pdf)\/[^\s)>\]"']+|semanticscholar\.org\/paper\/[^\s)>\]"']+)|huggingface\.co\/papers\/[^\s)>\]"']+|[^\s)>\]"']+\.pdf(?:[?#][^\s)>\]"']*)?)/i
+    );
+    const academicUrl = academicUrlM ? academicUrlM[0] : "";
     const arxivM =
-      cleanText.match(/(?:arxiv(?:\.org\/(?:abs|pdf|html)\/|:)\s*|\b)(\d{4}\.\d{4,5})(?:v\d+)?\b/i) ||
+      cleanText.match(/(?:arxiv(?:\.org\/(?:abs|pdf|html)\/|:)\s*|\/papers?\/|\/pdf\/|\b)(\d{4}\.\d{4,5})(?:v\d+)?\b/i) ||
       String(paperAtts[0]?.path || paperAtts[0]?.name || "").match(/(\d{4}\.\d{4,5})/);
     const arxivId = arxivM ? arxivM[1] : "";
-    const zhVerb = /(?:\u5e26\u6211|\u5e2e\u6211|\u966a\u6211)?\s*(?:\u5b66\u4e60|\u7cbe\u8bfb|\u5bfc\u8bfb|\u5e26\u8bfb|\u8bfb\u4e00\u4e0b|\u7814\u8bfb|\u89e3\u8bfb|\u62c6\u89e3|\u8bb2\u89e3)/.test(cleanText);
-    const zhNoun = /(?:\u8bba\u6587|\u6587\u732e|paper|arxiv|papers\s*with\s*code|pdf)/i.test(cleanText);
-    const enPaper = /\b(?:deep\s*read|guided?\s*read|read\s+this\s+paper|study\s+this\s+paper|explain\s+this\s+paper|paperswithcode|papers\s+with\s+code)\b/i.test(cleanText);
-    const matched = Boolean(enPaper || (zhVerb && (zhNoun || paperAtts.length > 0 || arxivId)) || paperAtts.length > 0);
+
+    const metaNoiseRe =
+      /(?:\u96c6\u6210|\u4e0d\u5230\u4f4d|\u4e0d\u80fd\u7528|\u62a5\u9519|\u4fee\u590d|\u91cd\u6784|\u63d2\u4ef6|\u4fa7\u8fb9\u680f|\u53f3\u4fa7|\u5f39\u51fa|\u6298\u53e0|\u6309\u94ae|\u754c\u9762|\u5982\u679c\u662f\u5728\u770b\u8bba\u6587|\u4e0d\u8bba\u7528\u6237|\u51e0\u4e2a\u70b9[:\uff1a]|\b(?:bug|broken|integration|sidebar|drawer|webview|plugin|ui\/ux)\b)/i;
+    if (paperAtts.length === 0 && !arxivId && !academicUrl) {
+      if (!cleanText || cleanText.length > 200 || metaNoiseRe.test(cleanText)) return null;
+    }
+
+    const quoted =
+      /\u300a([^\u300b]{3,140})\u300b/.exec(cleanText)?.[1] ||
+      /"([^"\n]{4,140})"/.exec(cleanText)?.[1] ||
+      "";
+    const zhVerb = /(?:\u5e26\u6211|\u5e2e\u6211|\u966a\u6211|\u8bf7)?\s*(?:\u5b66\u4e60|\u7cbe\u8bfb|\u5bfc\u8bfb|\u5e26\u8bfb|\u8bfb\u4e00\u4e0b|\u7814\u8bfb|\u89e3\u8bfb|\u62c6\u89e3|\u8bb2\u89e3)/.test(cleanText);
+    const enPaper = /\b(?:deep\s*read|guided?\s*read|read\s+(?:this|the)\s+paper|study\s+(?:this|the)\s+paper|explain\s+(?:this|the)\s+paper)\b/i.test(cleanText);
+    let namedTitle = "";
+    if (!arxivId && !quoted && paperAtts.length === 0 && !academicUrl) {
+      const m =
+        /(?:\u5b66\u4e60|\u7cbe\u8bfb|\u5bfc\u8bfb|\u5e26\u8bfb|\u8bfb\u4e00\u4e0b|\u7814\u8bfb|\u89e3\u8bfb|\u62c6\u89e3|\u8bb2\u89e3)(?:\u4e00\u4e0b)?(?:\u8fd9\u7bc7)?(?:\u8bba\u6587|paper)?[:\uff1a\s]+([A-Za-z0-9\u4e00-\u9fff][^\n;\uff1b\u3002\uff01\uff1f!?]{2,88})/i.exec(cleanText) ||
+        /\b(?:read|study|explain)\s+(?:the\s+|this\s+)?(?:paper\s+)?([A-Z0-9][A-Za-z0-9\s:._-]{3,88}?)(?:\s+paper)?$/i.exec(cleanText);
+      if (m?.[1] && !metaNoiseRe.test(m[1])) namedTitle = m[1].trim();
+    }
+
+    const matched = Boolean(
+      paperAtts.length > 0 ||
+        academicUrl ||
+        arxivId ||
+        ((quoted || namedTitle) && (zhVerb || enPaper))
+    );
     if (!matched) return null;
-    let query = arxivId;
+
+    let query = arxivId || quoted.trim() || namedTitle;
     if (!query && paperAtts[0]) {
       query = String(paperAtts[0].name || paperAtts[0].path || "")
         .split("/")
@@ -18173,11 +18767,13 @@
         .replace(/[_-]+/g, " ")
         .trim();
     }
-    if (!query && cleanText) {
-      query = cleanText.replace(/https?:\/\/\S+/gi, "").trim().slice(0, 90);
+    if (!query && academicUrl) {
+      query = (academicUrl.split("/").filter(Boolean).pop() || "").replace(/\.(?:pdf|html)$/i, "");
     }
     return {
       query: query || "",
+      arxivId,
+      sourceUrl: academicUrl,
       title: query || paperAtts[0]?.name || "Paper",
       attachmentPaths: paperAtts.map((a) => a.path).filter(Boolean),
     };
@@ -18191,11 +18787,7 @@
     attachmentPaths = [],
     autoSend = true,
   } = {}) {
-    const pwcUrl = query
-      ? `https://paperswithcode.co/search?q_meta=&q_type=&q=${encodeURIComponent(query)}`
-      : "https://paperswithcode.co";
     const curAct = activeInspectedConversation;
-    const sessKey = curAct ? `${curAct.harness}:${curAct.sessionId}` : "";
     const rpcRes = await invokeGatewayRpc(
       "hub.sidebarMessage",
       {
@@ -18212,65 +18804,14 @@
       },
       "sidebar"
     );
+    // `launchPaperDeepRead` RPC 返回的 `domAction: deliverDeepReadToStage` 已由 `invokeGatewayRpc` 自动路由执行：
+    // 1) 在右侧边栏拉起原生 `https://paperswithcode.co` `<webview>` 填入提示词（含附件上传）并自动发送；
+    // 2) 在中栏活跃会话同步发送 Papers with Code API v1 实时检索增强的结构化讲义。
     const launchedMsg = Array.isArray(rpcRes?.messages)
       ? rpcRes.messages.find((m) => m && m.type === "paperDeepReadLaunched")
       : null;
     if (launchedMsg?.signalId) lastHandledPaperSignalId = launchedMsg.signalId;
-    const resolvedUrl = launchedMsg?.papersWithCodeUrl || pwcUrl;
-    const guidedPrompt = launchedMsg?.prompt || "";
-
-    // 同时尝试通过 Orca 原生渲染层 store 直接在当前工作树创建内置浏览器标签页（`contentType: "browser"`）
-    try {
-      const bridge = await resolveOrcaRendererBridge();
-      const st = bridge.mainStore?.getState?.();
-      if (st) {
-        if (typeof st.createBrowserTab === "function") {
-          st.createBrowserTab(st.activeWorktreeId || undefined, resolvedUrl);
-        } else if (typeof st.openBrowserTab === "function") {
-          st.openBrowserTab(resolvedUrl);
-        }
-      }
-    } catch {}
-
-    showTopToast(
-      L(
-        `\u2726 \u5df2\u5728\u4e2d\u680f\u6253\u5f00 Papers with Code \u5e76\u542f\u52a8\u95ed\u73af\u5bfc\u8bfb`,
-        `\u2726 Opened Papers with Code in Center Workspace & started guided Deep Read`
-      )
-    );
-
-    if (autoSend && guidedPrompt && !threadInspector.hidden && curAct && sessKey) {
-      const stream = threadInspector.querySelector(".mhh-ti-stream");
-      const liveHud = threadInspector.querySelector(".mhh-ti-live-hud");
-      const sendBtn = threadInspector.querySelector(".mhh-ti-send-btn");
-      const stopBtn = threadInspector.querySelector(".mhh-ti-stop-btn");
-      const ta = threadInspector.querySelector(".mhh-ti-textarea");
-      if (stream && liveHud) {
-        if (ta) {
-          ta.value = "";
-          draftTextBySessionKey.delete(sessKey);
-        }
-        pendingAttachmentsBySessionKey.delete(sessKey);
-        activeComposerRefreshAttachments?.();
-        const tH = globalChosenHarness || curAct.harness || "antigravity";
-        await dispatchInPlaceInspectorTurn({
-          act: curAct,
-          sessKey,
-          text: guidedPrompt,
-          attachedItems: [],
-          targetHarness: tH,
-          modelObj: resolveCurrentVendorModel(tH),
-          effortObj: resolveCurrentVendorEffort(tH),
-          fastMode: isCurrentVendorFast(tH),
-          stream,
-          liveHud,
-          sendBtn,
-          stopBtn,
-          ta,
-        });
-      }
-    }
-    return true;
+    return Boolean(rpcRes);
   }
 
   // Single Smart Morphing Primary Action Button:
@@ -19585,8 +20126,8 @@
       goBtn.dataset.action = "launch-papers-with-code";
       goBtn.textContent = L("\u8054\u52a8 Papers with Code \u95ed\u73af\u5bfc\u8bfb \u2197", "Open Papers with Code & Guided Study \u2197");
       goBtn.title = L(
-        "\u5728\u4e2d\u680f\u6253\u5f00 https://paperswithcode.co \u5e76\u7531\u5f53\u524d\u6a21\u578b\u81ea\u52a8\u53d1\u9001\u7ed3\u6784\u5316\u5e26\u8bfb\u63d0\u793a\u8bcd",
-        "Open https://paperswithcode.co in Center Workspace and auto-send structured guided study prompt"
+        "\u5728\u53f3\u4fa7\u8fb9\u680f\u62c9\u8d77 Papers with Code \u539f\u751f\u6f14\u793a\u5e76\u81ea\u52a8\u586b\u5165\u53d1\u9001\u7ed3\u6784\u5316\u5e26\u8bfb\u63d0\u793a\u8bcd",
+        "Open native Papers with Code in Right Sidebar and auto-send structured guided study prompt"
       );
       goBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -19613,7 +20154,18 @@
           if (!fp && typeof f.path === "string") fp = f.path;
           const dataUrl = await readImageBlobAsDataUrl(f);
           if (fp) {
-            raw.push({ path: fp, name: f.name, size: Number(f.size) || 0, ...(dataUrl ? { dataUrl } : {}) });
+            let persistedFp = fp;
+            if (dataUrl && /NSIRD_screencaptureui_|\/TemporaryItems\//i.test(fp)) {
+              try {
+                const staged = await postClipboardAttachmentWithRetry({
+                  dataUrl,
+                  fileName: f.name || fp.split("/").pop() || "screenshot.png",
+                  mimeType: f.type || "image/png",
+                });
+                if (staged?.ok && staged.path) persistedFp = staged.path;
+              } catch {}
+            }
+            raw.push({ path: persistedFp, name: f.name, size: Number(f.size) || 0, ...(dataUrl ? { dataUrl } : {}) });
           } else if (dataUrl) {
             try {
               const resp = await fetch(`${ORIGIN}/clipboard-attachment`, {
@@ -23530,7 +24082,15 @@
         hubActiveInspectorSessionKeys = new Set(meta.activeInspectorSessionKeys.map(String));
       }
       if (meta.paperSignal && meta.paperSignal.id) {
+        const isFreshCrossProcessSignal =
+          initialMetaHydrated &&
+          meta.paperSignal.id !== lastHandledPaperSignalId &&
+          meta.paperSignal.isPaper !== false &&
+          Number(meta.paperSignal.timestamp || 0) >= clientBootedAt - 1500;
         lastHandledPaperSignalId = meta.paperSignal.id;
+        if (isFreshCrossProcessSignal) {
+          void openPapersWithCodeSidebarWorkbench(meta.paperSignal);
+        }
       }
 
       // [ZH] 跨端删除会话同步：若某条会话已在 VS Code、终端或本窗口删除，自动回收缓存并优雅关闭已失效的对话舞台
@@ -23595,7 +24155,11 @@
   // [EN] Deliver Deep Read directly into the active center-stage conversation (Papers with Code dossier lecture for papers; in-session summary for articles/Substack)
   async function deliverDeepReadPromptToMainStage(act) {
     if (!act || !act.prompt) return false;
-    setFloatingBriefingOpen(false);
+    if (act.isPaper !== false || act.openPwcSidebar) {
+      void openPapersWithCodeSidebarWorkbench(act);
+    } else {
+      setFloatingBriefingOpen(false);
+    }
     if (isOrcaWorkspaceBoardOpen()) {
       await returnToOrcaWorkspacesSurface({ closeBoardIfOpen: true });
       mountSurfacesIntoOrcaDom();
@@ -23756,6 +24320,8 @@
         gitStatus: act.gitStatus || "",
         workspaceId: act.workspaceId || "",
       });
+    } else if (act.kind === "openPapersWithCodeSidebar") {
+      void openPapersWithCodeSidebarWorkbench(act);
     } else if (act.kind === "deliverDeepReadToStage" || act.kind === "openPapersWithCodeInOrca") {
       void deliverDeepReadPromptToMainStage(act);
     } else if (act.kind === "sessionDeletedInOrca") {
@@ -24899,14 +25465,22 @@
     }
   }
 
-  // [ZH] 鼠标滑至主工作区与右侧边栏之间的分界缝（Screenshot 1 seam）自动向右丝滑延展弹出与整个右侧边栏等宽的简报（Screenshot 2）
-  // [EN] Seam-anchored hover sensor: hovering the divider seam between Main Stage and Right Sidebar unfurls Briefing rightward across the exact Right Sidebar width
-  function onWindowPointerDownForBriefing() {
+  // [ZH] 仅当鼠标贴近主屏幕最右侧边缘（`winW - 9px`）时匀速（`480ms linear`）滑出简报；点击任意裸露的右侧原生活动栏图标立即丝滑收起并直达对应原生面板
+  // [EN] Far-right window edge hover sensor (`winW - 9px`, `480ms linear` slide); clicking any native right-rail activity icon collapses back to that native panel
+  function onWindowPointerDownForBriefing(ev) {
     if (briefingHoverOpenTimer) {
       window.clearTimeout(briefingHoverOpenTimer);
       briefingHoverOpenTimer = 0;
     }
     briefingEdgeCue.classList.remove("is-armed");
+    if (floatingBriefingOpen && ev?.target instanceof Element) {
+      const actBtn = ev.target.closest("[data-activity-item-id]");
+      if (actBtn) {
+        pwcPinnedOpen = false;
+        briefingManuallyCollapsedLatch = true;
+        setFloatingBriefingOpen(false);
+      }
+    }
   }
   window.addEventListener("pointerdown", onWindowPointerDownForBriefing, { capture: true, passive: true });
 
@@ -24931,19 +25505,19 @@
     const geom = syncFloatingBriefingGeometry();
     const prevX = lastMainPointerX;
     lastMainPointerX = ev.clientX;
-    const holdLeftBoundary = Math.min(geom.seamX, geom.drawerLeft);
+    const holdLeftBoundary = geom.drawerLeft;
 
-    if (ev.clientX <= geom.seamX - 6) {
-      wasPointerLeftOfSeam = true;
+    if (ev.clientX <= geom.triggerX - 18) {
+      wasPointerLeftOfEdge = true;
     }
     if (ev.clientX < holdLeftBoundary - 36) {
       briefingManuallyCollapsedLatch = false;
     }
 
     if (floatingBriefingOpen) {
-      // [ZH] 只要鼠标处于分界缝右侧或简报覆盖区（含最右侧轨道区），100% 稳固保持绝不自动收起；仅当明显移回中央主工作区 320ms 后自动收起
-      // [EN] Keep Briefing 100% rock-solid whenever cursor is anywhere right of `holdLeftBoundary - 28`; retract only when cursor returns to center stage
-      if (ev.clientX >= holdLeftBoundary - 28 || briefingInputFocused) {
+      // 当处于右侧边栏 Papers with Code 原生工作台钉住态（pwcPinnedOpen）时，鼠标回到中央对话区打字阅读绝不自动收起，仅通过「← 简报」「⇥」或点击右侧原生活动栏图标自由切换
+      if (pwcPinnedOpen) return;
+      if (ev.clientX >= holdLeftBoundary - 24 || briefingInputFocused) {
         isPointerInsideBriefingDrawer = true;
         if (briefingAutoCloseTimer) {
           window.clearTimeout(briefingAutoCloseTimer);
@@ -24952,10 +25526,10 @@
         return;
       }
       isPointerInsideBriefingDrawer = false;
-      const outsideGrace = Date.now() - floatingBriefingOpenedAt > 420;
-      const frameQuiet = Date.now() - lastBriefingFramePointerAt > 360;
-      if (outsideGrace && frameQuiet && ev.clientX < holdLeftBoundary - 44 && !briefingInputFocused) {
-        if (!briefingAutoCloseTimer) scheduleFloatingBriefingAutoClose(320);
+      const outsideGrace = Date.now() - floatingBriefingOpenedAt > 520;
+      const frameQuiet = Date.now() - lastBriefingFramePointerAt > 380;
+      if (outsideGrace && frameQuiet && ev.clientX < holdLeftBoundary - 42 && !briefingInputFocused) {
+        if (!briefingAutoCloseTimer) scheduleFloatingBriefingAutoClose(340);
       }
       return;
     }
@@ -24984,24 +25558,22 @@
       return;
     }
 
-    const justCrossedLeftToRight =
-      (wasPointerLeftOfSeam || (prevX >= 0 && prevX < geom.seamX - 2)) &&
-      ev.clientX >= geom.seamX - 6;
-    const hoveringSeamOrRightZone =
-      (ev.clientX >= geom.seamX - 10 && ev.clientX <= geom.seamX + 12) ||
-      justCrossedLeftToRight;
+    // 仅当指针真正贴近主窗口最右侧边缘（`winW - 9px` 以内）时才触发简报匀速滑出，彻底避免在右侧资源管理器内移动鼠标时误弹出
+    const atFarRightWindowEdge = ev.clientX >= geom.triggerX - 9;
+    const approachedFromInside = wasPointerLeftOfEdge || (prevX >= 0 && prevX < geom.triggerX - 9);
 
-    if (hoveringSeamOrRightZone) {
+    if (atFarRightWindowEdge && approachedFromInside) {
       briefingEdgeCue.classList.add("is-armed");
       if (!briefingHoverOpenTimer) {
         briefingHoverOpenTimer = window.setTimeout(() => {
           briefingHoverOpenTimer = 0;
-          if (!disposed && !floatingBriefingOpen && !briefingManuallyCollapsedLatch && lastMainPointerX >= geom.seamX - 12) {
+          if (!disposed && !floatingBriefingOpen && !briefingManuallyCollapsedLatch && lastMainPointerX >= geom.triggerX - 12) {
+            setVaultSurfaceMode("briefing");
             setFloatingBriefingOpen(true);
           }
-        }, 95);
+        }, 125);
       }
-    } else {
+    } else if (!atFarRightWindowEdge) {
       briefingEdgeCue.classList.remove("is-armed");
       if (briefingHoverOpenTimer) {
         window.clearTimeout(briefingHoverOpenTimer);
@@ -25030,6 +25602,15 @@
       briefingManuallyCollapsedLatch = true;
       isPointerInsideBriefingDrawer = false;
       setFloatingBriefingOpen(false);
+    } else if (d.type === "mhh:switchVaultSurface") {
+      if (d.surface === "pwc") {
+        setVaultSurfaceMode("pwc", { pinOpen: true });
+        setFloatingBriefingOpen(true);
+        ensurePwcWebviewMounted(pwcActiveContext.chatUrl || "https://paperswithcode.co/chat");
+      } else {
+        setVaultSurfaceMode("briefing");
+        setFloatingBriefingOpen(true);
+      }
     } else if (d.type === "mhh:briefingInputFocus") {
       briefingInputFocused = Boolean(d.focused);
     } else if (d.type === "mhh:openCenterDeck") {
@@ -25409,13 +25990,17 @@
     for (const pm of document.querySelectorAll(".mhh-ti-plus-menu:not([hidden])")) {
       if (!t.closest(".mhh-ti-plus-menu, .mhh-ti-attach-plus")) pm.hidden = true;
     }
-    if (floatingBriefingOpen && !t.closest("#mhh-orca-vault-deck")) {
-      setFloatingBriefingOpen(false);
-    }
     if (t.closest("[data-activity-item-id]")) {
+      // 点击最右侧原生活动栏图标（资源管理器 / Git / 检查等）时，立即收起悬浮简报或 Papers with Code，无缝回到用户选中的右侧原生侧边栏面板
+      if (floatingBriefingOpen) {
+        pwcPinnedOpen = false;
+        setFloatingBriefingOpen(false);
+      }
       setTimeout(() => {
         void syncVaultCommandDeckVisibility();
       }, 30);
+    } else if (floatingBriefingOpen && !pwcPinnedOpen && !t.closest("#mhh-orca-vault-deck")) {
+      setFloatingBriefingOpen(false);
     }
     if (
       t.closest(
@@ -25779,6 +26364,7 @@
     restoreSuspendedInspectorIfEligible,
     setFloatingBriefingOpen,
     syncFloatingBriefingGeometry,
+    openPapersWithCodeSidebarWorkbench,
     deliverDeepReadPromptToMainStage,
     setRightDockedTerminalOpen,
     populateLiveExecutionHud,
@@ -25800,23 +26386,26 @@
     copyAttachmentItemToClipboard,
   };
 
-  window.__MHH_ORCA_PRISM_TEARDOWN__ = function () {
+  window.__MHH_ORCA_PRISM_TEARDOWN__ = function (opts = {}) {
+    const preserveBackendStreams = Boolean(opts && opts.preserveBackendStreams);
     disposed = true;
     stopLiveInspectorTailTimer();
     stopVoiceCapture();
     for (const [sKey, rec] of Array.from(activeInspectorStreamsBySessionKey.entries())) {
       if (rec && !rec.finished && rec.requestId) {
         rec.finished = true;
-        try {
-          void fetch(`${ORIGIN}/rpc`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
-            body: JSON.stringify({
-              name: "hub.sidebarMessage",
-              input: { type: "abortInspectorTurn", requestId: rec.requestId, sessionKey: sKey },
-            }),
-          }).catch(() => {});
-        } catch {}
+        if (!preserveBackendStreams) {
+          try {
+            void fetch(`${rec.pinnedOrigin || ORIGIN}/rpc`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
+              body: JSON.stringify({
+                name: "hub.sidebarMessage",
+                input: { type: "abortInspectorTurn", requestId: rec.requestId, sessionKey: sKey },
+              }),
+            }).catch(() => {});
+          } catch {}
+        }
       }
     }
     activeInspectorStreamsBySessionKey.clear();

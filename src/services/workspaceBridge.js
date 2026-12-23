@@ -1805,13 +1805,14 @@ class WorkspaceBridge {
   //    返回的 count/dispatchedCount 仅表示命令已接受，confirmedCount 保持 0；逐文件报告失败，不把剪贴板复制当作成功附件。
   // 2) Claude Code (`Anthropic.claude-code`)：通过官方 `claude-vscode.addToChat(uri, uris)` 直投当前对话输入框；
   // 3) 若拖拽源自 Electron 43 剥离了 `File.path` 的外部 Finder / 浏览器二进制流，先落盘至 `~/.multi-harness-hub/staged-attachments/` 再挂载。
-  // 在 VS Code 中央主工作区（ViewColumn.One）无抢焦打开 `https://paperswithcode.co` 内嵌浏览页，形成「中央看论文代码 + 侧栏实时精读」闭环
-  async openPapersWithCodeInCenter(targetUrl, { preserveFocus = true } = {}) {
-    const cleanUrl = String(targetUrl || "https://paperswithcode.co").trim();
+  // 在 VS Code 侧边分栏（ViewColumn.Beside）或中央主工作区无抢焦打开 `https://paperswithcode.co` 原生演示与对话页
+  async openPapersWithCodeInCenter(targetUrl, { preserveFocus = true, beside = true } = {}) {
+    const cleanUrl = String(targetUrl || "https://paperswithcode.co/chat").trim();
     if (!/^https?:\/\//i.test(cleanUrl)) return false;
+    const targetCol = beside ? vscode.ViewColumn.Beside : vscode.ViewColumn.One;
     try {
       await vscode.commands.executeCommand("simpleBrowser.api.open", vscode.Uri.parse(cleanUrl), {
-        viewColumn: vscode.ViewColumn.One,
+        viewColumn: targetCol,
         preserveFocus,
       });
       return true;

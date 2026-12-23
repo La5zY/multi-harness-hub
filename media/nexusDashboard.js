@@ -189,6 +189,32 @@
     vscode.postMessage({ type: "openExternal", url });
   }
 
+  function isClientAcademicPaperItem(item) {
+    if (!item || typeof item !== "object") return false;
+    const url = String(item.url || "").trim();
+    const arxivUrl = String(item.arxivUrl || "").trim();
+    const cat = String(item.category || "").trim().toLowerCase();
+    const srcId = String(item.sourceId || "").trim().toLowerCase();
+    if (cat === "substack" || /substack\.com|interconnects\.ai|semianalysis\.com|sebastianraschka\.com|oneusefulthing\.org|latent\.space|dwarkesh\.com/i.test(url)) {
+      return Boolean(arxivUrl || /arxiv\.org\/\d|(\d{4}\.\d{4,5})/i.test(url));
+    }
+    if (cat === "research" || srcId === "hf-papers" || Boolean(arxivUrl)) return true;
+    return /^https?:\/\/(?:[\w-]+\.)?(?:arxiv\.org|openreview\.net|aclanthology\.org|paperswithcode\.co(?:m)?|semanticscholar\.org|proceedings\.neurips\.cc|proceedings\.mlr\.press|iclr\.cc|jmlr\.org)\//i.test(url) ||
+      /^https?:\/\/huggingface\.co\/papers\//i.test(url) ||
+      /\.pdf(?:[?#].*)?$/i.test(url);
+  }
+
+  function handleStoryPrimaryClick(item, cardEl) {
+    if (!item) return;
+    // 简报内论文链接点击即在侧边栏拉起原生 Papers with Code 演示并自动填入发送导读提示词（无需跳出外部浏览器）
+    if (isClientAcademicPaperItem(item)) {
+      const aiBtn = cardEl ? cardEl.querySelector(".inline-link.ai-read") : null;
+      askAiToRead(item, aiBtn);
+      return;
+    }
+    openExternal(item.url);
+  }
+
   function askAiToRead(item, btnEl) {
     if (state.pendingReads.has(item.id)) return;
     state.pendingReads.set(item.id, "Reading…");
@@ -291,7 +317,7 @@
   function createLeadSpread(item) {
     const art = document.createElement("article");
     art.className = "lead-spread";
-    art.addEventListener("click", () => openExternal(item.url));
+    art.addEventListener("click", () => handleStoryPrimaryClick(item, art));
 
     const media = document.createElement("div");
     media.className = "lead-media";
@@ -327,7 +353,7 @@
   function createFeaturedStory(item) {
     const art = document.createElement("article");
     art.className = "feat-story";
-    art.addEventListener("click", () => openExternal(item.url));
+    art.addEventListener("click", () => handleStoryPrimaryClick(item, art));
 
     const media = document.createElement("div");
     media.className = "feat-media";
@@ -359,7 +385,7 @@
   function createStreamItem(item) {
     const art = document.createElement("article");
     art.className = "stream-item";
-    art.addEventListener("click", () => openExternal(item.url));
+    art.addEventListener("click", () => handleStoryPrimaryClick(item, art));
 
     const copy = document.createElement("div");
     copy.className = "stream-copy";

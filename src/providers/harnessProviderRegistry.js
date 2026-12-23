@@ -35,6 +35,9 @@ const {
 } = require("../core/naturalWorkflowOrchestrator");
 const {
   detectPaperDeepReadIntent,
+  verifyDossierMatchesQuery,
+  buildPwcNativeChatPrompt,
+  buildPapersWithCodeUrl,
   queryPapersWithCodeDossier,
   buildPaperGuidedStudyPrompt,
 } = require("../core/papersWithCodeLoop");
@@ -1101,23 +1104,65 @@ class ProviderRegistry {
       } catch {}
       if (!/Papers with Code/i.test(rawPrompt)) {
         try {
-          const paperIntent = detectPaperDeepReadIntent({ text: rawPrompt });
-          if (paperIntent.strongIntent && paperIntent.query) {
-            const dossier = await queryPapersWithCodeDossier({
-              query: paperIntent.query,
-              title: paperIntent.query,
-            }).catch(() => null);
-            if (dossier && (dossier.abstract || dossier.arxivId || dossier.githubRepo)) {
-              effectiveOptions = {
-                ...effectiveOptions,
-                prompt: buildPaperGuidedStudyPrompt({
-                  title: dossier.officialTitle || paperIntent.query,
+          const attList = Array.isArray(options.attachments)
+            ? options.attachments
+            : Array.isArray(options.filePaths)
+              ? options.filePaths
+              : [];
+          const paperIntent = detectPaperDeepReadIntent({
+            text: rawPrompt,
+            attachments: attList,
+          });
+          if (paperIntent.matched && (paperIntent.query || paperIntent.hasPaperAttachment)) {
+            const dossier = paperIntent.query
+              ? await queryPapersWithCodeDossier({
                   query: paperIntent.query,
-                  userPrompt: rawPrompt,
-                  dossier,
-                  preferZh: /[\u4e00-\u9fff]/.test(rawPrompt),
-                }),
-              };
+                  title: paperIntent.query,
+                  sourceUrl: paperIntent.academicUrl || "",
+                }).catch(() => null)
+              : null;
+            const verified =
+              paperIntent.hasPaperAttachment ||
+              Boolean(paperIntent.arxivId || paperIntent.academicUrl) ||
+              verifyDossierMatchesQuery(dossier, paperIntent.query, paperIntent);
+            if (verified) {
+              const preferZh = /[\u4e00-\u9fff]/.test(rawPrompt);
+              const effTitle = String(dossier?.officialTitle || paperIntent.query || "Paper").trim();
+              const resolvedArxiv = String(dossier?.arxivId || paperIntent.arxivId || "").trim();
+              const pwcChatPrompt = buildPwcNativeChatPrompt({
+                title: effTitle,
+                query: paperIntent.query,
+                arxivId: resolvedArxiv,
+                sourceUrl: paperIntent.academicUrl || "",
+                githubRepo: dossier?.githubRepo || "",
+                userPrompt: rawPrompt,
+                preferZh,
+                hasAttachments: paperIntent.hasPaperAttachment,
+              });
+              const pwcChatUrl = buildPapersWithCodeUrl({
+                query: paperIntent.query,
+                title: effTitle,
+                arxivId: resolvedArxiv,
+                mode: "chat",
+                pwcChatPrompt,
+              });
+              if (bridge && typeof bridge.openPapersWithCodeInCenter === "function") {
+                void bridge.openPapersWithCodeInCenter(pwcChatUrl, { preserveFocus: true, beside: true }).catch(() => {});
+              }
+              if (dossier && (dossier.abstract || dossier.arxivId || dossier.githubRepo) && paperIntent.strongIntent) {
+                effectiveOptions = {
+                  ...effectiveOptions,
+                  prompt: buildPaperGuidedStudyPrompt({
+                    title: effTitle,
+                    query: paperIntent.query,
+                    userPrompt: rawPrompt,
+                    sourceUrl: paperIntent.academicUrl || "",
+                    attachmentPaths: paperIntent.attachmentPaths,
+                    dossier,
+                    preferZh,
+                  }),
+                };
+              }
             }
           }
         } catch {}
